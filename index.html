@@ -18,13 +18,13 @@
     <link rel="apple-touch-icon" sizes="180x180" href="icon.png">
     <link rel="icon" type="image/png" sizes="192x192" href="icon.png">
     <!-- مكتبة الأيقونات (FontAwesome) -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <!-- خطوط جوجل (Cairo) -->
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet">
-    <!-- مكتبة محرك التصميم الرسومي للفواتير (Fabric.js) -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/fabric.js/5.3.1/fabric.min.js"></script>
+    <link rel="stylesheet" href="vendor/fontawesome/css/all.min.css">
+    <!-- خطوط محلية لتعمل الواجهة كاملة دون اتصال -->
+    <link rel="stylesheet" href="vendor/fonts/cairo.css">
+    <link rel="stylesheet" href="vendor/fonts/inter.css">
     <!-- ربط ملف التصميم -->
     <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="royal-login.css">
 
     <!-- الوضع الزجاجي: يُقرأ مخزّنًا قبل أول رسم حتى لا وميض بين الوضعين -->
     <script>
@@ -32,7 +32,7 @@
         try {
             var r = document.documentElement, m = localStorage.getItem('royal_theme_v1');
             r.setAttribute('data-theme', m === 'noir' ? 'noir' : 'gold');
-            if (m === 'noir') r.style.setProperty('--noir-bg-image', 'url("bg.png")');
+            if (m === 'noir') r.style.setProperty('--noir-bg-image', 'url("bg.webp")');
         } catch (e) { document.documentElement.setAttribute('data-theme', 'gold'); }
     })();
     </script>
@@ -77,19 +77,35 @@
 </head>
 <body>
     
-    <!-- شاشة التحميل (أثناء جلب البيانات من فايربيس) -->
-    <div id="loading-screen">
-        <i class="fa-solid fa-crown loading-icon"></i>
-        <h2>جاري الاتصال بقاعدة بيانات رويال...</h2>
-        
-        <!-- زر الإنعاش للطوارئ في حالة تعليق الشاشة بسبب كاش المتصفح -->
-        <button class="top-bar-btn" style="margin-top: 20px; font-size: 16px; padding: 10px 20px; background: rgba(255,255,255,0.05); border-color: var(--text-gray); color: var(--gold); border-radius: 50px; box-shadow: 0 4px 15px rgba(0,0,0,0.5);" onclick="window.location.href = window.location.pathname + '?reload=' + Date.now()">
-            <i class="fa-solid fa-rotate-right"></i> إنعاش النظام (في حال التعليق)
+    <!-- شاشة البداية الفاخرة -->
+    <div id="loading-screen" class="royal-splash" role="status" aria-live="polite">
+        <div class="splash-emblem" aria-hidden="true">
+            <span class="splash-ring"></span>
+            <i class="fa-solid fa-crown loading-icon"></i>
+        </div>
+        <div class="splash-brand">مكوى رويال</div>
+        <p class="splash-tagline">إدارة أنيقة وتفاصيل أدق</p>
+        <div class="splash-progress" aria-hidden="true"><span></span></div>
+        <p class="splash-status" id="splash-status">تهيئة تجربة رويال</p>
+        <button class="splash-refresh" type="button" title="تحديث النظام" aria-label="تحديث النظام" onclick="window.location.href = window.location.pathname + '?reload=' + Date.now()">
+            <i class="fa-solid fa-rotate-right"></i>
         </button>
     </div>
+    <script>
+        window.setTimeout(function () {
+            var splash = document.getElementById('loading-screen');
+            if (!splash || splash.style.display === 'none' || splash.classList.contains('is-leaving')) return;
+            splash.classList.add('is-leaving');
+            window.setTimeout(function () { splash.style.display = 'none'; }, 500);
+        }, 4000);
+    </script>
 
     <!-- الشاشة الرئيسية (اختيار الحساب) -->
     <div id="main-screen">
+        <div class="window-controls" aria-label="أدوات النافذة">
+            <button class="window-control" type="button" title="تصغير النظام" aria-label="تصغير النظام" onclick="window.minimizeApp()"><i class="fa-solid fa-window-minimize"></i></button>
+            <button class="window-control window-control-close" type="button" title="إغلاق النظام" aria-label="إغلاق النظام" onclick="window.confirmCloseApp()"><i class="fa-solid fa-xmark"></i></button>
+        </div>
         <button class="login-circle" onclick="window.showPOS()">
             <i class="fa-solid fa-cash-register"></i>
             نقطة البيع
@@ -164,7 +180,7 @@
                         <input type="text" id="cart-notes" class="note-input" placeholder="ملاحظات عامة على الفاتورة (اختياري)...">
                     </div>
                     <label class="ios-toggle">
-                        <input type="checkbox" id="auto-print" checked>
+                        <input type="checkbox" id="auto-print" checked onchange="window.setAutoPrintPreference(this.checked)">
                         <div class="toggle-slider"></div>
                         <span class="toggle-label">طباعة الفاتورة تلقائياً</span>
                     </label>
@@ -177,7 +193,7 @@
                             <span style="color: var(--red-danger);"><i class="fa-solid fa-tags"></i> الخصم (مبلغ):</span>
                             <div class="discount-wrapper">
                                 <button class="discount-btn" onclick="window.adjustDiscount(250)" title="زيادة 250"><i class="fa-solid fa-plus"></i></button>
-                                <input type="number" id="cart-discount" class="discount-input-elegant" placeholder="0" min="0" oninput="window.renderCart()">
+                                <input type="number" id="cart-discount" class="discount-input-elegant" placeholder="0" min="0" oninput="window.handleCartDiscountInput()">
                                 <button class="discount-btn" onclick="window.adjustDiscount(-250)" title="إنقاص 250"><i class="fa-solid fa-minus"></i></button>
                             </div>
                         </div>
@@ -241,12 +257,15 @@
         <div class="admin-layout">
             <div class="admin-sidebar">
                 <div class="admin-sidebar-logo">
-                    <i class="fa-solid fa-crown" style="color:var(--gold);"></i><br>
-                    إدارة رويال
+                    <i class="fa-solid fa-crown"></i>
+                    <span>إدارة رويال</span>
+                </div>
+                <div class="window-controls admin-window-controls" aria-label="أدوات نافذة الأدمن">
+                    <button class="window-control" type="button" title="تصغير النظام" aria-label="تصغير النظام" onclick="window.minimizeApp()"><i class="fa-solid fa-window-minimize"></i></button>
+                    <button class="window-control window-control-close" type="button" title="إغلاق النظام" aria-label="إغلاق النظام" onclick="window.confirmCloseApp()"><i class="fa-solid fa-xmark"></i></button>
                 </div>
                 <button class="admin-nav-btn active" onclick="window.switchAdminTab('dashboard')"><i class="fa-solid fa-chart-pie"></i> الإحصائيات الشاملة</button>
                 <button class="admin-nav-btn" onclick="window.switchAdminTab('debts')"><i class="fa-solid fa-address-book"></i> الديون والذمم</button>
-                <button class="admin-nav-btn" onclick="window.switchAdminTab('costs')"><i class="fa-solid fa-building-columns"></i> التكاليف التشغيلية</button>
                 <button class="admin-nav-btn" onclick="window.switchAdminTab('customers')"><i class="fa-solid fa-users-rays"></i> إحصائيات الزبائن</button>
                 <button class="admin-nav-btn" onclick="window.switchAdminTab('logs')"><i class="fa-solid fa-clock-rotate-left"></i> سجل الحركات</button>
                 <button class="admin-nav-btn" onclick="window.switchAdminTab('wallet')"><i class="fa-solid fa-wallet"></i> المحفظة </button>
@@ -266,59 +285,70 @@
                             <button class="btn-royal-action" style="background:var(--green-success); color:white; border-color:var(--green-success);" onclick="window.exportToExcel()"><i class="fa-solid fa-file-excel"></i> تصدير Excel</button>
                         </div>
                     </div>
-                    <div class="stats-grid" style="gap: 15px;">
-                        <div class="stat-card">
-                            <i class="fa-solid fa-money-bill-wave stat-icon"></i>
-                            <div class="stat-title">إجمالي المبيعات (كاش)</div>
-                            <div class="stat-value" id="admin-month-sales-cash">0 د.ع</div>
-                        </div>
-                        <div class="stat-card">
-                            <i class="fa-solid fa-credit-card stat-icon" style="color: #4a90e2;"></i>
-                            <div class="stat-title">إجمالي المبيعات (إلكتروني)</div>
-                            <div class="stat-value" style="color: #4a90e2;" id="admin-month-sales-electronic">0 د.ع</div>
-                        </div>
-                        <div class="stat-card" style="cursor: pointer; border: 1px dashed var(--red-danger);" onclick="window.openAdminExpensesModal()" title="اضغط لعرض التفاصيل">
-                            <i class="fa-solid fa-money-bill-transfer stat-icon" style="color:var(--red-danger);"></i>
-                            <div class="stat-title">المصروفات (اضغط للتفاصيل)</div>
-                            <div class="stat-value" style="color:var(--red-danger);" id="admin-month-expenses">0 د.ع</div>
-                        </div>
-                        <div class="stat-card">
-                            <i class="fa-solid fa-building stat-icon" style="color:var(--red-danger);"></i>
-                            <div class="stat-title">التكاليف التشغيلية الثابتة</div>
-                            <div class="stat-value" style="color:var(--red-danger);" id="admin-month-costs">0 د.ع</div>
-                        </div>
-                        <div class="stat-card" style="border-color:var(--gold); grid-column: span 2;">
-                            <i class="fa-solid fa-sack-dollar stat-icon"></i>
-                            <div class="stat-title">صافي الربح الفعلي</div>
-                            <div class="stat-value profit" id="admin-net-profit">0 د.ع</div>
+                    <div class="admin-financial-overview">
+                        <article class="financial-hero">
+                            <div class="financial-hero-main">
+                                <div class="financial-hero-top">
+                                    <span class="financial-hero-label"><i class="fa-solid fa-sack-dollar"></i> صافي الربح الفعلي</span>
+                                    <span class="financial-period" id="admin-period-label">الفترة الحالية</span>
+                                </div>
+                                <div class="financial-hero-value" id="admin-net-profit">0 د.ع</div>
+                                <p class="financial-hero-formula" id="admin-net-formula">المبيعات − المصروفات</p>
+                            </div>
+                            <div class="financial-hero-side">
+                                <div class="financial-mini">
+                                    <span>إجمالي المبيعات</span>
+                                    <strong id="admin-month-sales-total">0 د.ع</strong>
+                                </div>
+                                <div class="financial-mini">
+                                    <span>نسبة المصروفات</span>
+                                    <strong id="admin-expense-rate">0%</strong>
+                                </div>
+                            </div>
+                        </article>
+                        <div class="financial-metrics">
+                            <article class="stat-card financial-card cash">
+                                <span class="financial-icon"><i class="fa-solid fa-money-bill-wave"></i></span>
+                                <div class="financial-card-body">
+                                    <div class="stat-title">المبيعات النقدية</div>
+                                    <div class="stat-value" id="admin-month-sales-cash">0 د.ع</div>
+                                    <small>الكاش والعربون والمقبوضات</small>
+                                </div>
+                            </article>
+                            <article class="stat-card financial-card electronic">
+                                <span class="financial-icon"><i class="fa-solid fa-credit-card"></i></span>
+                                <div class="financial-card-body">
+                                    <div class="stat-title">المبيعات الإلكترونية</div>
+                                    <div class="stat-value" id="admin-month-sales-electronic">0 د.ع</div>
+                                    <small>المدفوعات والتحويلات الإلكترونية</small>
+                                </div>
+                            </article>
+                            <button type="button" class="stat-card financial-card expenses" onclick="window.openAdminExpensesModal()" title="اضغط لعرض تفاصيل الصرفيات">
+                                <span class="financial-icon"><i class="fa-solid fa-money-bill-transfer"></i></span>
+                                <div class="financial-card-body">
+                                    <div class="stat-title">المصروفات <i class="fa-solid fa-arrow-up-left-from-square"></i></div>
+                                    <div class="stat-value" id="admin-month-expenses">0 د.ع</div>
+                                    <small>اضغط لعرض التفاصيل الكاملة</small>
+                                </div>
+                            </button>
                         </div>
                     </div>
                     
-                    <h3 style="margin: 30px 0 15px; color: var(--gold); border-bottom: 1px solid var(--light-gray); padding-bottom: 10px;">التقارير اليومية المفصلة</h3>
-                    <table class="cart-table">
-                        <thead><tr><th>التاريخ</th><th>اليوم</th><th>المبيعات</th><th>المصروفات</th><th>تفاصيل الصرف</th><th>الصافي</th></tr></thead>
-                        <tbody id="admin-daily-reports-body"></tbody>
-                    </table>
-                </div>
-                
-                <!-- قسم التكاليف التشغيلية -->
-                <div id="admin-costs" class="admin-section">
-                    <h2 style="margin-bottom:30px; color:var(--gold);">التكاليف التشغيلية (تخصم من الربح الشهري)</h2>
-                    <div style="background:var(--dark-gray); padding:20px; border-radius:15px; margin-bottom:20px;">
-                        <div class="input-group">
-                            <label>نوع التكلفة (إيجار، راتب عامل، كهرباء، مواد غسيل)</label>
-                            <input type="text" id="cost-name" placeholder="مثال: راتب أحمد">
+                    <div class="admin-section-heading">
+                        <div>
+                            <h3>التقارير اليومية المفصلة</h3>
+                            <p>اضغط على أي يوم لعرض حركاته، ثم اضغط على الحركة لفتح تفاصيلها.</p>
                         </div>
-                        <div class="input-group">
-                            <label>المبلغ (د.ع)</label>
-                            <input type="number" id="cost-amount">
-                        </div>
-                        <button class="btn btn-confirm" onclick="window.addOperatingCost()">إضافة تكلفة تشغيلية</button>
+                        <span class="admin-count-badge" id="admin-days-count">0 يوم</span>
                     </div>
-                    <table class="cart-table">
-                        <thead><tr><th>التاريخ</th><th>النوع</th><th>المبلغ</th></tr></thead>
-                        <tbody id="costs-table-body"></tbody>
-                    </table>
+                    <div class="admin-table-card">
+                        <div class="admin-table-scroll">
+                            <table class="cart-table admin-daily-table">
+                                <thead><tr><th>التاريخ</th><th>اليوم</th><th>المبيعات</th><th>المصروفات</th><th>تفاصيل الصرف</th><th>الصافي</th></tr></thead>
+                                <tbody id="admin-daily-reports-body"></tbody>
+                            </table>
+                        </div>
+                    </div>
                 </div>
 
                 <!-- قسم الديون -->
@@ -358,7 +388,7 @@
                     <div class="admin-filters" style="margin-bottom:20px;">
     <input type="date" id="log-date-from" class="note-input" onchange="window.renderLogs()" title="من تاريخ">
     <input type="date" id="log-date-to" class="note-input" onchange="window.renderLogs()" title="إلى تاريخ">
-    <input type="text" id="log-search-text" class="note-input" style="flex: 2;" placeholder="ابحث عن حركة (مثال: حذف فاتورة)..." onkeyup="window.renderLogs()">
+    <input type="text" id="log-search-text" class="note-input" style="flex: 2;" placeholder="ابحث عن حركة (مثال: حذف فاتورة)..." onkeyup="window.searchLogs()">
 </div>
                     <table class="cart-table">
                         <thead><tr><th>التاريخ والوقت</th><th>نوع الحركة</th><th>التفاصيل</th><th>المبلغ</th><th>إجراء</th></tr></thead>
@@ -406,6 +436,12 @@
                 <!-- قسم إدارة الاشتراكات (VIP) للآدمن -->
                 <div id="admin-subscriptions" class="admin-section">
                     <h2 style="margin-bottom:30px; color:var(--gold);"><i class="fa-solid fa-id-card-clip"></i> إدارة الاشتراكات وعروض الزبائن</h2>
+                    <div class="admin-subscription-toolbar">
+                        <label for="admin-sub-package">فئة الاشتراك</label>
+                        <select id="admin-sub-package" class="note-input"></select>
+                        <button class="btn-royal-action" type="button" onclick="window.openAdminAddSub()"><i class="fa-solid fa-plus"></i> إضافة اشتراك</button>
+                        <button class="btn-royal-action" type="button" onclick="window.openCashierSubs()"><i class="fa-solid fa-users-gear"></i> إدارة الزبائن</button>
+                    </div>
                     <table class="cart-table">
                         <thead>
                             <tr>
@@ -441,13 +477,8 @@
                         </div>
                     </div>
                 </div>
-                </div>
                 
                 <!-- قسم تصميم الفاتورة A5 (الاستوديو الاحترافي - Word Style) -->
-                <style>
-                    /* استدعاء أسطول من الخطوط العربية الفاخرة للاستوديو */
-                    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;700;900&family=Tajawal:wght@400;700;900&family=Alexandria:wght@400;700;900&family=Aref+Ruqaa:wght@400;700&family=Amiri:wght@400;700&family=Almarai:wght@400;700;800&family=Changa:wght@400;700&family=El+Messiri:wght@400;700&family=Lalezar&family=Lateef&family=Mada:wght@400;700&family=Markazi+Text:wght@400;700&family=Rakkas&family=Reem+Kufi:wght@400;700&family=Lemonada:wght@400;700&family=Kufam:wght@400;700&display=swap');
-                </style>
                 <div id="admin-invoice-designer" class="admin-section">
                     <h2 style="margin-bottom:15px; color:var(--gold); display: flex; justify-content: space-between; align-items: center;">
     <div style="display:flex; align-items:center; gap:15px;">
@@ -612,10 +643,6 @@
                             <i class="fa-solid fa-clock-rotate-left stat-icon" style="color:#4a90e2; font-size:32px;"></i>
                             <div class="stat-title" style="color:var(--text-white);">سجل الحركات</div>
                         </button>
-                        <button class="stat-card" style="padding:20px; border-color:var(--red-danger);" onclick="window.switchAdminTab('costs')">
-                            <i class="fa-solid fa-building-columns stat-icon" style="color:var(--red-danger); font-size:32px;"></i>
-                            <div class="stat-title" style="color:var(--text-white);">التكاليف الثابتة</div>
-                        </button>
                         <button class="stat-card" style="padding:20px; border-color:var(--text-gray);" onclick="window.switchAdminTab('settings')">
                             <i class="fa-solid fa-gears stat-icon" style="color:var(--text-gray); font-size:32px;"></i>
                             <div class="stat-title" style="color:var(--text-white);">التخصيصات</div>
@@ -637,6 +664,7 @@
 
             </div> <!-- إغلاق admin-content -->
         </div>
+    </div><!-- إغلاق admin-screen -->
 
         <!-- شريط التنقل السفلي الخاص بالجوال (مخفي في الكمبيوتر) -->
         <div id="mobile-bottom-nav" class="mobile-bottom-nav">
@@ -674,15 +702,50 @@
         </div>
     </div>
 
+    <!-- نافذة حركات اليوم -->
+    <div id="modal-daily-transactions" class="modal-overlay" style="z-index: 5500;">
+        <div class="modal-content invoices-list-modal admin-drill-modal">
+            <div class="modal-title"><i class="fa-solid fa-list-check"></i> حركة يوم <span id="drill-day-title">...</span></div>
+            <div class="drill-summary">
+                <span class="drill-chip in">دخل الصندوق: <strong id="drill-day-in">0</strong> د.ع</span>
+                <span class="drill-chip electronic">إلكتروني: <strong id="drill-day-electronic">0</strong> د.ع</span>
+                <span class="drill-chip out">خرج منه: <strong id="drill-day-out">0</strong> د.ع</span>
+            </div>
+            <div class="admin-table-scroll drill-table-scroll">
+                <table class="invoices-table interactive-table admin-drill-table">
+                    <thead><tr><th>نوع العملية</th><th>المرجع</th><th>الزبون / البيان</th><th>الوقت</th><th>المبلغ</th><th>الحالة</th></tr></thead>
+                    <tbody id="drill-transactions-body"></tbody>
+                </table>
+            </div>
+            <div class="modal-actions"><button class="btn btn-cancel" style="width:100%" onclick="window.closeModals()">إغلاق النافذة</button></div>
+        </div>
+    </div>
+
+    <!-- نافذة تفاصيل حركة اليوم -->
+    <div id="modal-transaction-details" class="modal-overlay" style="z-index: 5600;">
+        <div class="modal-content admin-transaction-modal">
+            <div class="modal-title"><i class="fa-solid fa-microscope"></i> تفاصيل العملية</div>
+            <div id="drill-cart-info" class="drill-detail-info"></div>
+            <div id="drill-cart-items-section">
+                <h4 class="drill-items-title">قطع القائمة</h4>
+                <table class="cart-table">
+                    <thead><tr><th>القطعة</th><th>الخدمة</th><th>العدد</th><th>السعر</th></tr></thead>
+                    <tbody id="drill-cart-items-body"></tbody>
+                </table>
+            </div>
+            <div class="modal-actions"><button class="btn btn-cancel" style="width:100%" onclick="window.closeTransactionDetails()">رجوع لقائمة الحركات</button></div>
+        </div>
+    </div>
+
     <!-- القوائم المنبثقة (Modals) -->
     
     <!-- 1. تسجيل دخول الآدمن -->
-    <div id="modal-admin-login" class="modal-overlay">
+    <div id="modal-admin-login" class="modal-overlay" data-shared-login="1">
         <div class="modal-content">
             <div class="modal-title"><i class="fa-solid fa-crown"></i> تسجيل دخول إدارة رويال</div>
             <div class="input-group">
                 <label>كلمة المرور</label>
-                <input type="password" id="admin-password" placeholder="أدخل رمز الدخول..." onkeyup="if(event.key === 'Enter') window.checkAdminPassword()">
+                <input type="password" id="admin-password" inputmode="numeric" autocomplete="off" maxlength="4" placeholder="أدخل رمز الدخول...">
             </div>
             <div class="modal-actions">
                 <button class="btn btn-confirm" onclick="window.checkAdminPassword()">دخول</button>
@@ -847,10 +910,10 @@
             <div class="modal-title">سجل الفواتير (بحث وتعديل)</div>
             <div class="admin-filters" style="margin-bottom:20px;">
     <input type="date" id="inv-date-filter" class="note-input" onchange="window.openPreviousInvoices()" title="تاريخ الفواتير">
-    <input type="text" id="inv-search-text" class="note-input" style="flex: 2;" placeholder="ابحث برقم الفاتورة أو اسم الزبون..." onkeyup="window.openPreviousInvoices()">
+    <input type="text" id="inv-search-text" class="note-input" style="flex: 2;" placeholder="ابحث باسم الزبون أو رقم الفاتورة..." onkeyup="window.searchInvoices()">
 </div>
             <table class="invoices-table">
-                <thead><tr><th>الوقت</th><th>رقم الفاتورة</th><th>النوع</th><th>المبلغ</th><th>إجراءات</th></tr></thead>
+                <thead><tr><th>الوقت</th><th>اسم الزبون</th><th>النوع</th><th>المبلغ</th><th>إجراءات</th></tr></thead>
                 <tbody id="invoices-list-body"></tbody>
             </table>
             <div class="modal-actions">
@@ -884,11 +947,11 @@
                 </div>
             </div>
             <div class="input-group">
-                <label style="color: var(--gold); font-weight: bold;">العربون المدفوع الآن (د.ع) - الافتراضي صفر</label>
+                <label style="color: var(--gold); font-weight: bold;">العربون المدفوع الآن (د.ع)</label>
                 <input type="number" id="checkout-deposit" value="0" min="0" style="font-size: 20px; font-weight: bold; color: var(--green-success);">
             </div>
             <div class="modal-actions">
-                <button class="btn btn-confirm" style="background:var(--gold-gradient); color:#000;" onclick="window.confirmOrder()">حفظ الطلب وطباعة</button>
+                <button class="btn btn-confirm" style="background:var(--gold-gradient); color:#000;" onclick="window.confirmOrder()">حفظ الطلب</button>
                 <button class="btn btn-cancel" onclick="window.closeModals()">إلغاء</button>
             </div>
         </div>
@@ -899,9 +962,9 @@
         <div class="modal-content invoices-list-modal" style="max-width: 1000px;">
             <div class="modal-title"><i class="fa-solid fa-box-open"></i> مستودع الاستلام (الطلبات قيد الانتظار)</div>
             <div class="admin-filters" style="margin-bottom:20px;">
-                <input type="text" id="active-search-text" class="note-input" style="flex: 2;" placeholder="ابحث برقم الطلب اليومي، اسم الزبون، أو رقم الهاتف..." onkeyup="window.renderActiveOrders()">
+                <input type="text" id="active-search-text" class="note-input" style="flex: 2;" placeholder="ابحث برقم الطلب اليومي، اسم الزبون، أو رقم الهاتف..." onkeyup="window.searchActiveOrders()">
             </div>
-            <div style="overflow-x: auto;">
+            <div class="active-orders-table-wrapper">
                 <table class="invoices-table">
                     <thead>
                         <tr>
@@ -925,7 +988,7 @@
     </div>
     
     <!-- 6. نافذة التأكيد المخصصة (بديل رسالة المتصفح المزعجة) -->
-    <div id="modal-custom-confirm" class="modal-overlay" style="z-index: 3000;">
+    <div id="modal-custom-confirm" class="modal-overlay" style="z-index: 10000;">
         <div class="modal-content" style="max-width: 400px; text-align: center;">
             <i class="fa-solid fa-triangle-exclamation" style="font-size: 60px; color: var(--red-danger); margin-bottom: 20px;"></i>
             <div id="custom-confirm-title" class="modal-title" style="color: var(--red-danger); margin-bottom: 10px;">تأكيد الإجراء</div>
@@ -1191,7 +1254,7 @@
         <div class="modal-content invoices-list-modal" style="max-width: 1000px;">
             <div class="modal-title" style="color: var(--gold);"><i class="fa-solid fa-users-viewfinder"></i> إدارة الزبائن المشتركين</div>
             <div class="admin-filters" style="margin-bottom:20px;">
-                <input type="text" id="cashier-sub-search" class="note-input" style="flex: 2;" placeholder="ابحث باسم الزبون أو الهاتف..." onkeyup="window.renderCashierSubs()">
+                <input type="text" id="cashier-sub-search" class="note-input" style="flex: 2;" placeholder="ابحث باسم الزبون أو الهاتف..." onkeyup="window.searchCashierSubs()">
             </div>
             <div style="overflow-x: auto;">
                 <table class="invoices-table">
@@ -1316,13 +1379,25 @@
     </div>
 
     <!-- مكتبة نظام السحب والإفلات التفاعلي -->
-    <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js"></script>
+    <script src="vendor/Sortable.min.js"></script>
+    <script>
+        if (typeof window.Sortable === 'undefined' && typeof module !== 'undefined' && module.exports) {
+            window.Sortable = module.exports;
+        }
+    </script>
 
     <!-- مبدّل الشكل (ذهبي ⇄ زجاجي) + صورة الخلفية: لا يغيّر أي منطق -->
     <script src="theme-switch.js"></script>
 
+    <!-- طبقة الموشن الزجاجي: إطار النوافذ الثابت + دخول/انسحاب + بناء الكاشير (سطح المكتب فقط) -->
+    <script src="glass-motion.js"></script>
+
+    <script src="royal-runtime.js"></script>
+    <script defer src="royal-login.js"></script>
+
     <!-- استدعاء ملف الجافاسكريبت كـ Module لدعم Firebase -->
     <script type="module" src="app.js"></script>
+    <script src="royal-insight.js" defer></script>
 
     <!-- طبقة الجوال: تُحمَّل فقط عندما يكون الكشف قد حدّد بيئة جوال، فلا أثر لها على الكمبيوتر -->
     <script>

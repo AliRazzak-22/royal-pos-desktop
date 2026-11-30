@@ -1,7 +1,7 @@
 // استيراد مكتبات فايربيس مع تغليف دوال الرفع (rename) لبرمجة الصندوق الأسود
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js";
-import { getDatabase, ref as fbRef, set as fbSet, get, onValue, update as fbUpdate, remove as fbRemove } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-database.js";
-import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js";
+import { initializeApp } from "./vendor/firebase/firebase-app.js";
+import { getDatabase, ref as fbRef, set as fbSet, get, onValue, update as fbUpdate, remove as fbRemove } from "./vendor/firebase/firebase-database.js";
+import { getAuth, signInAnonymously } from "./vendor/firebase/firebase-auth.js";
 
 const firebaseConfig = {
     apiKey: "AIzaSyDtuPp8juKTJFSZv6Cdmtrli2NfFDKUnkw",
@@ -31,47 +31,61 @@ const ref = (db, pathStr) => {
 };
 
 // 2. التخزين في الصندوق الأسود عند انقطاع الإنترنت
+const readBlackBox = () => {
+    try {
+        const queue = JSON.parse(localStorage.getItem('royal_offline_queue') || '[]');
+        return Array.isArray(queue) ? queue.filter(task => task && typeof task.pathStr === 'string' && ['set', 'update', 'remove'].includes(task.method)) : [];
+    } catch (_) {
+        return [];
+    }
+};
+
+const writeBlackBox = queue => {
+    try { localStorage.setItem('royal_offline_queue', JSON.stringify(queue)); } catch (_) {}
+};
+
 const addToBlackBox = (method, pathStr, payload) => {
-    let queue = JSON.parse(localStorage.getItem('royal_offline_queue')) || [];
-    queue.push({ method, pathStr, payload, id: Date.now() + Math.random() });
-    localStorage.setItem('royal_offline_queue', JSON.stringify(queue));
-    
+    const queue = readBlackBox();
+    queue.push({ method, pathStr, payload, id: Date.now() + '-' + Math.random().toString(36).slice(2) });
+    writeBlackBox(queue);
+    cacheLocalData();
+
     if (queue.length === 1) window.showAlert('انقطع الإنترنت! 📴 سيتم حفظ عملك محلياً ورفعه تلقائياً لاحقاً.', 'warning');
     updateSyncStatus();
 };
 
 // 3. محرك تفريغ الصندوق ورفع البيانات عند عودة الإنترنت
-window.processBlackBox = async () => {
-    if (!navigator.onLine) return;
-    let queue = JSON.parse(localStorage.getItem('royal_offline_queue')) || [];
-    if (queue.length === 0) return;
+let blackBoxFlushPromise = null;
+window.processBlackBox = () => {
+    if (blackBoxFlushPromise) return blackBoxFlushPromise;
+    blackBoxFlushPromise = (async () => {
+        if (!navigator.onLine) return;
+        let queue = readBlackBox();
+        if (queue.length === 0) return;
 
-    window.showAlert(`عودة الاتصال! جاري مزامنة ${queue.length} حركات من الصندوق الأسود... ⏳`, 'warning');
-    
-    let newQueue = [...queue];
-    let successCount = 0;
+        window.showAlert(`عودة الاتصال! جاري مزامنة ${queue.length} حركات من الصندوق الأسود... ⏳`, 'warning');
 
-    for (let i = 0; i < queue.length; i++) {
-        let task = queue[i];
-        try {
-            let r = fbRef(database, task.pathStr === '/' ? undefined : task.pathStr);
-            if (task.method === 'set') await fbSet(r, task.payload);
-            if (task.method === 'update') await fbUpdate(r, task.payload);
-            if (task.method === 'remove') await fbRemove(r);
-            
-            newQueue = newQueue.filter(t => t.id !== task.id);
-            localStorage.setItem('royal_offline_queue', JSON.stringify(newQueue));
-            successCount++;
-        } catch (err) {
-            console.error('خطأ مزامنة (سيتم المحاولة لاحقاً):', err);
-            break; // التوقف لعدم تخريب تسلسل الحركات
+        for (const task of queue) {
+            try {
+                const r = fbRef(database, task.pathStr === '/' ? undefined : task.pathStr);
+                if (task.method === 'set') await fbSet(r, task.payload);
+                else if (task.method === 'update') await fbUpdate(r, task.payload);
+                else if (task.method === 'remove') await fbRemove(r);
+
+                queue = readBlackBox().filter(item => item.id !== task.id);
+                writeBlackBox(queue);
+            } catch (err) {
+                console.error('خطأ مزامنة (سيتم المحاولة لاحقاً):', err);
+                break;
+            }
         }
-    }
-    
-    if (successCount > 0 && newQueue.length === 0) {
-        window.showAlert('✅ تمت المزامنة! جميع بيانات الأوفلاين الآن في السحابة.', 'success');
+
         updateSyncStatus();
-    }
+        if (queue.length === 0) window.showAlert('✅ تمت المزامنة! جميع بيانات الأوفلاين الآن في السحابة.', 'success');
+    })().finally(() => {
+        blackBoxFlushPromise = null;
+    });
+    return blackBoxFlushPromise;
 };
 
 window.addEventListener('online', () => {
@@ -81,30 +95,81 @@ window.addEventListener('online', () => {
 
 // 4. الجدار الذكي: تغليف دوال الرفع لتمر عبر الصندوق الأسود أولاً
 const set = (r, data) => {
-    const pathStr = pathMap.get(r);
-    if (!navigator.onLine) { addToBlackBox('set', pathStr, data); return Promise.resolve(); }
-    return fbSet(r, data).catch(() => { addToBlackBox('set', pathStr, data); });
+    const pathStr = pathMap.get(r) || r.toString();
+    const persist = () => {
+        cacheLocalData();
+        return data;
+    };
+    if (!navigator.onLine) {
+        addToBlackBox('set', pathStr, data);
+        return Promise.resolve(persist());
+    }
+    return Promise.resolve()
+        .then(() => fbSet(r, data))
+        .then(persist)
+        .catch(() => {
+            addToBlackBox('set', pathStr, data);
+            return persist();
+        });
 };
 const update = (r, data) => {
-    const pathStr = pathMap.get(r);
-    if (!navigator.onLine) { addToBlackBox('update', pathStr, data); return Promise.resolve(); }
-    return fbUpdate(r, data).catch(() => { addToBlackBox('update', pathStr, data); });
+    const pathStr = pathMap.get(r) || r.toString();
+    const persist = () => {
+        cacheLocalData();
+        return data;
+    };
+    if (!navigator.onLine) {
+        addToBlackBox('update', pathStr, data);
+        return Promise.resolve(persist());
+    }
+    return Promise.resolve()
+        .then(() => fbUpdate(r, data))
+        .then(persist)
+        .catch(() => {
+            addToBlackBox('update', pathStr, data);
+            return persist();
+        });
 };
-const remove = (r) => {
-    const pathStr = pathMap.get(r);
-    if (!navigator.onLine) { addToBlackBox('remove', pathStr, null); return Promise.resolve(); }
-    return fbRemove(r).catch(() => { addToBlackBox('remove', pathStr, null); });
+const remove = r => {
+    const pathStr = pathMap.get(r) || r.toString();
+    const persist = () => {
+        cacheLocalData();
+    };
+    if (!navigator.onLine) {
+        addToBlackBox('remove', pathStr, null);
+        return Promise.resolve(persist());
+    }
+    return Promise.resolve()
+        .then(() => fbRemove(r))
+        .then(persist)
+        .catch(() => {
+            addToBlackBox('remove', pathStr, null);
+            return persist();
+        });
 };
 // =========================================================
 
 // المتغيرات العامة
 let localData = {
-    catalog: [], invoices: [], expenses: [], operatingCosts: [], debts: [], logs: [], payments: [], // تمت إضافة payments
+    catalog: [], invoices: [], expenses: [], debts: [], logs: [], payments: [], // تمت إضافة payments
     dailySalesCash: 0, dailySalesElectronic: 0, lastDate: new Date().toDateString()
 };
 let currentCart = [];
-let editingInvoiceId = null; 
+let editingInvoiceId = null;
 let pendingItem = null;
+let cloudReady = false;
+
+const renderRows = (tbody, rows) => {
+    if (window.RoyalRuntime) window.RoyalRuntime.renderRows(tbody, rows);
+    else if (tbody) tbody.innerHTML = rows.join('');
+};
+const debounce = (fn, wait = 150) => window.RoyalRuntime?.debounce(fn, wait) || fn;
+
+window.searchLogs = debounce(() => window.renderLogs(), 120);
+window.searchInvoices = debounce(() => window.openPreviousInvoices(), 120);
+window.searchActiveOrders = debounce(() => window.renderActiveOrders(), 120);
+window.searchCashierSubs = debounce(() => window.renderCashierSubs(), 120);
+window.handleCartDiscountInput = debounce(() => window.renderCart(), 80);
 // --- جدار الحماية: توكن الجلسة لمنع التجاوز برمجياً ---
 let secureAdminToken = null;
 
@@ -187,11 +252,12 @@ function updateSyncStatus() {
 
 // --- جدار الحماية (XSS): دالة تعقيم المدخلات لتدمير الأكواد الخبيثة ---
 window.escapeHTML = (str) => {
-    if(typeof str !== 'string') return str;
-    return str.replace(/[&<>'"]/g, tag => ({
+    if (str === null || str === undefined) return '';
+    return String(str).replace(/[&<>'"]/g, tag => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
     }[tag]));
 };
+window.escapeJS = (value) => window.escapeHTML(JSON.stringify(String(value ?? '')));
 // -----------------------------------------------------------------------
 const availableIcons = [
     'fa-shirt', 'fa-user-tie', 'fa-person-dress', 'fa-user-nurse', 'fa-person-military-rifle',
@@ -203,79 +269,390 @@ const availableIcons = [
     'fa-puzzle-piece', 'fa-umbrella', 'fa-glasses', 'fa-ring', 'fa-vest-patches'
 ];
 
-// قواعد البيانات القديمة تخزّن قائمة القطع بكائن (أو null إذا كانت فارغة)،
-// وكل من يقرأها يتوقع مصفوفة: توحيدها يمنع أزرار العرض/التعديل/الطباعة من التوقف بصمت.
+// قواعد البيانات القديمة تخزّن القوائم بكائن (أو null إذا كانت فارغة)، وكل القارئات تتوقع مصفوفة.
 const asList = v => Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : []);
-const normalizeInvoice = inv => { if (inv) inv.items = asList(inv.items); return inv; };
+const asRecord = v => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+const asText = v => v === null || v === undefined ? '' : String(v);
 
-// NaN/null من سجل قديم كان يوقف عرض القوائم والأزرار بصمت — كل المبالغ تمر من هنا أولاً.
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
 const money = v => num(v).toLocaleString();
 
+const normalizeItems = value => asList(value)
+    .filter(item => item && typeof item === 'object' && !Array.isArray(item))
+    .map(item => ({
+        ...item,
+        id: asText(item.id),
+        name: asText(item.name),
+        service: asText(item.service),
+        serviceName: asText(item.serviceName),
+        price: Math.max(0, num(item.price)),
+        qty: Math.max(0, num(item.qty))
+    }));
+
+const normalizeInvoice = value => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const customer = asRecord(value.customer);
+    return {
+        ...value,
+        id: asText(value.id),
+        date: asText(value.date),
+        time: asText(value.time),
+        timestamp: num(value.timestamp),
+        type: asText(value.type),
+        paymentType: asText(value.paymentType),
+        subscriptionId: asText(value.subscriptionId),
+        notes: asText(value.notes),
+        items: normalizeItems(value.items),
+        total: Math.max(0, num(value.total)),
+        subTotal: Math.max(0, num(value.subTotal)),
+        discount: Math.max(0, num(value.discount)),
+        customer: {
+            ...customer,
+            name: asText(customer.name),
+            phone: asText(customer.phone),
+            pickupDate: asText(customer.pickupDate),
+            pickupTime: asText(customer.pickupTime),
+            paid: Math.max(0, num(customer.paid)),
+            remaining: Math.max(0, num(customer.remaining)),
+            remainingPaid: Math.max(0, num(customer.remainingPaid)),
+            subDeducted: Math.max(0, num(customer.subDeducted))
+        }
+    };
+};
+
+const normalizeCatalog = value => asList(value)
+    .filter(item => item && typeof item === 'object' && !Array.isArray(item))
+    .map(item => ({
+        ...item,
+        id: asText(item.id),
+        name: asText(item.name),
+        icon: asText(item.icon),
+        prices: {
+            ...asRecord(item.prices),
+            wash_iron: Math.max(0, num(item.prices?.wash_iron)),
+            iron_only: Math.max(0, num(item.prices?.iron_only)),
+            wash_only: Math.max(0, num(item.prices?.wash_only))
+        }
+    }));
+
+const normalizeCollection = (value, normalizer) => asList(value).map(normalizer).filter(Boolean);
+
+const normalizeLocalData = () => {
+    localData.catalog = normalizeCatalog(localData.catalog);
+    localData.invoices = normalizeCollection(localData.invoices, normalizeInvoice);
+    localData.expenses = normalizeCollection(localData.expenses, expense => ({
+        ...asRecord(expense),
+        id: asText(expense?.id),
+        date: asText(expense?.date),
+        detail: asText(expense?.detail),
+        timestamp: num(expense?.timestamp),
+        amount: Math.max(0, num(expense?.amount))
+    }));
+    localData.debts = normalizeCollection(localData.debts, debt => ({
+        ...asRecord(debt),
+        id: asText(debt?.id),
+        timestamp: num(debt?.timestamp),
+        time: asText(debt?.time),
+        date: asText(debt?.date),
+        name: asText(debt?.name),
+        phone: asText(debt?.phone),
+        invoiceId: asText(debt?.invoiceId),
+        total: Math.max(0, num(debt?.total)),
+        paid: Math.max(0, num(debt?.paid)),
+        remaining: Math.max(0, num(debt?.remaining))
+    }));
+    localData.payments = normalizeCollection(localData.payments, payment => ({
+        ...asRecord(payment),
+        id: asText(payment?.id),
+        date: asText(payment?.date),
+        time: asText(payment?.time),
+        timestamp: num(payment?.timestamp),
+        invoiceId: asText(payment?.invoiceId),
+        type: asText(payment?.type),
+        details: asText(payment?.details),
+        amount: Math.max(0, num(payment?.amount)),
+        allocations: asList(payment?.allocations)
+            .filter(allocation => allocation && typeof allocation === 'object')
+            .map(allocation => ({
+                invoiceId: asText(allocation.invoiceId),
+                debtId: asText(allocation.debtId),
+                amount: Math.max(0, num(allocation.amount))
+            }))
+    }));
+    localData.logs = normalizeCollection(localData.logs, log => ({
+        ...asRecord(log),
+        id: asText(log?.id),
+        date: asText(log?.date),
+        time: asText(log?.time),
+        timestamp: num(log?.timestamp),
+        type: asText(log?.type),
+        details: asText(log?.details),
+        amount: num(log?.amount),
+        snapshot: log?.snapshot && typeof log.snapshot === 'object' ? log.snapshot : null
+    }));
+    localData.subscriptions = normalizeCollection(localData.subscriptions, subscription => ({
+        ...asRecord(subscription),
+        id: asText(subscription?.id),
+        date: asText(subscription?.date),
+        time: asText(subscription?.time),
+        timestamp: num(subscription?.timestamp),
+        customerName: asText(subscription?.customerName),
+        customerPhone: asText(subscription?.customerPhone),
+        packageId: asText(subscription?.packageId),
+        packageName: asText(subscription?.packageName),
+        paidAmount: Math.max(0, num(subscription?.paidAmount)),
+        totalValue: Math.max(0, num(subscription?.totalValue)),
+        consumedAmount: Math.max(0, num(subscription?.consumedAmount)),
+        invoices: asList(subscription?.invoices)
+            .filter(invoice => invoice && typeof invoice === 'object')
+            .map(invoice => ({
+                ...invoice,
+                id: asText(invoice.id),
+                date: asText(invoice.date),
+                deducted: Math.max(0, num(invoice.deducted)),
+                cash: Math.max(0, num(invoice.cash))
+            }))
+    }));
+    localData.partnerTx = normalizeCollection(localData.partnerTx, tx => ({
+        ...asRecord(tx),
+        id: asText(tx?.id),
+        date: asText(tx?.date),
+        time: asText(tx?.time),
+        timestamp: num(tx?.timestamp),
+        type: asText(tx?.type),
+        account: asText(tx?.account),
+        reason: asText(tx?.reason),
+        amount: Math.max(0, num(tx?.amount))
+    }));
+    localData.settings = {
+        ...asRecord(localData.settings),
+        name: asText(localData.settings?.name),
+        phone: asText(localData.settings?.phone),
+        address: asText(localData.settings?.address)
+    };
+};
+
+const normalizeCart = value => asList(value)
+    .filter(item => item && typeof item === 'object' && !Array.isArray(item))
+    .map(item => ({
+        ...item,
+        id: asText(item.id),
+        name: asText(item.name),
+        service: asText(item.service),
+        serviceName: asText(item.serviceName),
+        price: Math.max(0, num(item.price)),
+        qty: Math.max(1, Math.floor(num(item.qty) || 1))
+    }));
+
+function linkLegacyPayments() {
+    (localData.payments || []).forEach(payment => {
+        if (payment.invoiceId || asList(payment.allocations).length) return;
+        const match = asText(payment.details).match(/(?:طلب|فاتورة)\s*#?(\d+)/);
+        if (!match) return;
+        const dailyNumber = match[1];
+        const candidates = (localData.invoices || [])
+            .filter(invoice => asText(invoice.dailyNumber) === dailyNumber && num(invoice.timestamp) <= num(payment.timestamp))
+            .sort((a, b) => num(b.timestamp) - num(a.timestamp));
+        if (!candidates.length) return;
+        payment.invoiceId = candidates[0].id;
+        update(ref(database, 'royal_data/payments/' + payment.id), { invoiceId: payment.invoiceId });
+    });
+}
+
+const DATA_CACHE_KEY = 'royal_data_cache_v1';
+const ADMIN_PASSWORD_HASH_KEY = 'royal_admin_password_hash_v1';
+const NUMERIC_ADMIN_PASSWORD = '2003';
+const LEGACY_ADMIN_PASSWORD = 'ahmed2003';
+const DEFAULT_CATALOG = [
+    { id: 'suit', name: 'بدلة رجالية', icon: 'fa-user-tie', prices: { wash_iron: 8000, iron_only: 5000 } },
+    { id: 'abaya', name: 'عباءة نسائية', icon: 'fa-person-dress', prices: { wash_iron: 6000, iron_only: 4000 } },
+    { id: 'arabic', name: 'الزي العربي', icon: 'fa-user-nurse', prices: { wash_iron: 4000, iron_only: 3000 } },
+    { id: 'military', name: 'بدلة عسكرية', icon: 'fa-person-military-rifle', prices: { wash_iron: 6000, iron_only: 5000 } },
+    { id: 'coat', name: 'كوت', icon: 'fa-user-secret', prices: { wash_iron: 6000, iron_only: 4000 } },
+    { id: 'shirt', name: 'قميص', icon: 'fa-shirt', prices: { wash_iron: 3000, iron_only: 2000 } }
+];
+
+function ensureLocalCatalog() {
+    if (!Array.isArray(localData.catalog) || localData.catalog.length === 0) {
+        localData.catalog = DEFAULT_CATALOG.map(item => ({ ...item, prices: { ...item.prices } }));
+    }
+}
+
+function cacheLocalData() {
+    try {
+        const { password, ...safeSettings } = localData.settings || {};
+        localStorage.setItem(DATA_CACHE_KEY, JSON.stringify({ ...localData, settings: safeSettings }));
+    } catch (_) {}
+}
+
+function loadCachedData() {
+    try {
+        const cached = JSON.parse(localStorage.getItem(DATA_CACHE_KEY) || 'null');
+        if (!cached || typeof cached !== 'object') return;
+        localData = { ...localData, ...cached };
+        normalizeLocalData();
+    } catch (_) {}
+}
+
+async function hashAdminPassword(value) {
+    const bytes = new TextEncoder().encode(String(value || ''));
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest)).map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function rememberAdminPassword(password) {
+    if (!/^\d{4}$/.test(String(password || ''))) return;
+    try { localStorage.setItem(ADMIN_PASSWORD_HASH_KEY, await hashAdminPassword(password)); } catch (_) {}
+}
+
+async function migrateLegacyAdminPasswordCache() {
+    const savedHash = localStorage.getItem(ADMIN_PASSWORD_HASH_KEY);
+    if (!savedHash) return;
+    try {
+        if (await hashAdminPassword(LEGACY_ADMIN_PASSWORD) === savedHash) await rememberAdminPassword(NUMERIC_ADMIN_PASSWORD);
+    } catch (_) {}
+}
+
+async function reconcileNumericAdminPassword(realPassword) {
+    const value = String(realPassword || '');
+    if (!value) return '';
+    if (/^\d{4}$/.test(value)) return value;
+    try {
+        await set(ref(database, 'royal_data/settings/password'), NUMERIC_ADMIN_PASSWORD);
+        await rememberAdminPassword(NUMERIC_ADMIN_PASSWORD);
+        return NUMERIC_ADMIN_PASSWORD;
+    } catch (_) {
+        return null;
+    }
+}
+
+async function verifyCachedAdminPassword(value) {
+    if (!/^\d{4}$/.test(String(value || ''))) return false;
+    const savedHash = localStorage.getItem(ADMIN_PASSWORD_HASH_KEY);
+    if (!savedHash) return false;
+    try { return await hashAdminPassword(value) === savedHash; } catch (_) { return false; }
+}
+
+migrateLegacyAdminPasswordCache();
+
+function restoreLocalSession() {
+    loadCachedData();
+    ensureLocalCatalog();
+    window.recalculateDailySales();
+
+    const autoPrintToggle = document.getElementById('auto-print');
+    if (autoPrintToggle) {
+        try { autoPrintToggle.checked = localStorage.getItem(AUTO_PRINT_KEY) !== '0'; } catch (_) {}
+    }
+
+    try {
+        const draft = JSON.parse(localStorage.getItem('cart_draft') || '[]');
+        currentCart = normalizeCart(draft);
+    } catch (_) { currentCart = []; }
+
+    window.renderItems();
+    window.renderPackages();
+    window.renderCart();
+    updateUI();
+
+    const savedScreen = sessionStorage.getItem('active_screen');
+    const isMobileDevice = document.documentElement.classList.contains('is-mobile');
+    if (savedScreen === 'pos') {
+        window.showPOS();
+    } else if (savedScreen === 'admin') {
+        sessionStorage.removeItem('active_screen');
+        document.getElementById('main-screen').style.display = isMobileDevice ? 'none' : 'flex';
+        if (isMobileDevice) window.openAdminLogin();
+        window.showAlert('تم إنهاء جلسة الآدمن لدواعي أمنية. يرجى تسجيل الدخول مجدداً.', 'warning');
+    } else if (isMobileDevice) {
+        document.getElementById('main-screen').style.display = 'none';
+        window.openAdminLogin();
+    }
+
+    window.setTimeout(dismissLoadingScreen, 250);
+}
+
+function dismissLoadingScreen() {
+    const splash = document.getElementById('loading-screen');
+    if (!splash || splash.dataset.dismissed === 'true') return;
+    splash.dataset.dismissed = 'true';
+    splash.classList.add('is-leaving');
+    window.setTimeout(() => { splash.style.display = 'none'; }, 500);
+}
+window.dismissLoadingScreen = dismissLoadingScreen;
+
 // دالة جلب البيانات من السحابة عند تشغيل النظام
 async function initializeDB() {
+    restoreLocalSession();
+    const splashTimer = window.setTimeout(dismissLoadingScreen, 2200);
+    const splashStatus = document.getElementById('splash-status');
+    if (splashStatus) splashStatus.textContent = 'مزامنة البيانات بأمان';
     try {
         await signInAnonymously(auth);
+        await window.processBlackBox();
 
        // التدخل الجراحي المطور: تشغيل محرك المزامنة الحية اللحظية (Realtime Engine)
         let isFirstLoad = true;
         onValue(ref(database, 'royal_data'), (snapshot) => {
+            cloudReady = true;
             if (snapshot.exists()) {
-                let incomingData = snapshot.val();
-                
+                let incomingData = asRecord(snapshot.val());
+
                 // فلتر أمان جراحي: يمسح أي بيانات مكررة أو أشباح قادمة من فايربيس بناءً على الـ ID
                 const cleanData = (data) => {
-                    let arr = Object.values(data || {});
-                    let unique = {};
-                    arr.forEach(item => { if (item && item.id) unique[item.id] = item; });
+                    const unique = {};
+                    asList(data).forEach(item => {
+                        if (item && typeof item === 'object' && item.id) unique[item.id] = item;
+                    });
                     return Object.values(unique);
                 };
 
                 // مزامنة فورية ونقية للذاكرة المحلية
-                localData.invoices = cleanData(incomingData.invoices).map(normalizeInvoice);
-                localData.catalog = cleanData(incomingData.catalog);
-                localData.expenses = cleanData(incomingData.expenses);
-                localData.operatingCosts = Object.values(incomingData.operatingCosts || {}); // ليس لها ID
-                localData.debts = cleanData(incomingData.debts);
-                localData.logs = cleanData(incomingData.logs);
-                localData.partnerTx = cleanData(incomingData.partnerTx);
-                localData.subscriptions = cleanData(incomingData.subscriptions);
-                localData.payments = cleanData(incomingData.payments);
-                
-                let fetchedSettings = incomingData.settings || { name: "مكوى رويال ", phone: "07800000000", address: "الكوفة، النجف الأشرف" };
-                if(fetchedSettings.password) delete fetchedSettings.password;
+                localData.invoices = normalizeCollection(cleanData(incomingData.invoices), normalizeInvoice);
+                localData.catalog = normalizeCatalog(cleanData(incomingData.catalog));
+                localData.expenses = normalizeCollection(cleanData(incomingData.expenses), item => item);
+                localData.debts = normalizeCollection(cleanData(incomingData.debts), item => item);
+                localData.logs = normalizeCollection(cleanData(incomingData.logs), item => item);
+                localData.partnerTx = normalizeCollection(cleanData(incomingData.partnerTx), item => item);
+                localData.subscriptions = normalizeCollection(cleanData(incomingData.subscriptions), item => item);
+                localData.payments = normalizeCollection(cleanData(incomingData.payments), item => item);
+
+                let fetchedSettings = { ...asRecord(incomingData.settings) };
+                if (fetchedSettings.password) rememberAdminPassword(fetchedSettings.password);
+                if (fetchedSettings.password) delete fetchedSettings.password;
                 localData.settings = fetchedSettings;
                 localData.lastDate = incomingData.lastDate || new Date().toDateString();
+                normalizeLocalData();
+                linkLegacyPayments();
 
                 // فحص بداية يوم جديد
-                if(localData.lastDate !== new Date().toDateString()) {
+                if (localData.lastDate !== new Date().toDateString()) {
                     localData.dailySalesCash = 0;
                     localData.dailySalesElectronic = 0;
                     localData.lastDate = new Date().toDateString();
-                    saveDataToCloud(); 
+                    saveDataToCloud();
                 } else {
                     window.recalculateDailySales();
                 }
             } else {
-                localData.catalog = [
-                    { id: 'suit', name: 'بدلة رجالية', icon: 'fa-user-tie', prices: { wash_iron: 8000, iron_only: 5000 } },
-                    { id: 'abaya', name: 'عباءة نسائية', icon: 'fa-person-dress', prices: { wash_iron: 6000, iron_only: 4000 } },
-                    { id: 'arabic', name: 'الزي العربي', icon: 'fa-user-nurse', prices: { wash_iron: 4000, iron_only: 3000 } },
-                    { id: 'military', name: 'بدلة عسكرية', icon: 'fa-person-military-rifle', prices: { wash_iron: 6000, iron_only: 5000 } },
-                    { id: 'coat', name: 'كوت', icon: 'fa-user-secret', prices: { wash_iron: 6000, iron_only: 4000 } },
-                    { id: 'shirt', name: 'قميص', icon: 'fa-shirt', prices: { wash_iron: 3000, iron_only: 2000 } }
-                ];
-                localData.invoices = []; localData.expenses = []; localData.operatingCosts = []; localData.debts = []; localData.logs = []; localData.payments = [];
-                localData.settings = { name: "مكوى رويال VIP", phone: "07800000000", address: "الكوفة، النجف الأشرف", password: "ahmed2003" };
+                ensureLocalCatalog();
+                localData.invoices = []; localData.expenses = []; localData.debts = []; localData.logs = []; localData.payments = [];
+                localData.subscriptions = []; localData.partnerTx = [];
+                localData.settings = { name: "مكوى رويال VIP", phone: "07800000000", address: "الكوفة، النجف الأشرف", password: NUMERIC_ADMIN_PASSWORD };
+                rememberAdminPassword(localData.settings.password);
+                set(ref(database, 'royal_data/settings'), { ...localData.settings });
+                delete localData.settings.password;
+                normalizeLocalData();
+                cacheLocalData();
                 saveDataToCloud();
             }
-            
+            cacheLocalData();
             updateSyncStatus();
             
             // في أول تشغيل للنظام فقط
             if (isFirstLoad) {
-                const loadingScreen = document.getElementById('loading-screen');
-                if (loadingScreen) loadingScreen.style.display = 'none';
+                window.clearTimeout(splashTimer);
+                dismissLoadingScreen();
                 isFirstLoad = false;
             }
 
@@ -298,43 +675,18 @@ async function initializeDB() {
                 window.updateAdminDashboard();
                 if (sessionStorage.getItem('admin_tab') === 'logs') window.renderLogs();
                 if (sessionStorage.getItem('admin_tab') === 'subscriptions' && window.renderAdminSubs) window.renderAdminSubs();
+                if (sessionStorage.getItem('admin_tab') === 'customers' && window.RoyalInsight?.sync) window.RoyalInsight.sync();
             }
         }, (error) => {
             console.error("فشل جلب البيانات من السحابة:", error);
+            dismissLoadingScreen();
             window.showAlert("تنبيه: انقطع الاتصال بقاعدة البيانات السحابية.", "error");
         });
-        if(localStorage.getItem('cart_draft')) {
-            currentCart = JSON.parse(localStorage.getItem('cart_draft'));
-            renderCart();
-        }
-        
-        // --- استرجاع حالة الشاشة والتبويب بعد التحديث (الرفرش) ---
-        const savedScreen = sessionStorage.getItem('active_screen');
-        const isMobileDevice = document.documentElement.classList.contains('is-mobile');
-
-        if (savedScreen === 'pos') {
-            window.showPOS();
-        } else if (savedScreen === 'admin') {
-            // التدخل الجراحي: منع الدخول التلقائي للآدمن لحماية البيانات
-            sessionStorage.removeItem('active_screen'); 
-            
-            if (isMobileDevice) {
-                document.getElementById('main-screen').style.display = 'none';
-                window.openAdminLogin();
-            } else {
-                document.getElementById('main-screen').style.display = 'flex';
-            }
-            window.showAlert('تم إنهاء جلسة الآدمن لدواعي أمنية. يرجى تسجيل الدخول مجدداً.', 'warning');
-        } else {
-            // التوجيه الذكي الفوري: إذا فتح الرابط من الجوال لأول مرة
-            if (isMobileDevice) {
-                document.getElementById('main-screen').style.display = 'none';
-                window.openAdminLogin();
-            }
-        }
     } catch (error) {
         console.error("Firebase Error:", error);
-        alert("حدث خطأ في الاتصال بقاعدة البيانات. يرجى التحقق من الإنترنت.");
+        window.clearTimeout(splashTimer);
+        dismissLoadingScreen();
+        window.showAlert('تعذّر الاتصال بالسحابة حالياً. يمكنك متابعة استخدام النظام وستتم المزامنة عند عودة الاتصال.', 'warning');
     }
 }
 
@@ -352,19 +704,19 @@ window.recalculateDailySales = () => {
         if (inv.date === todayStr) {
             
             // طلب قيد العمل: نحسب العربون المدفوع الآن (كاش)
-            if (inv.type === 'active' && inv.customer && inv.customer.paid > 0) {
-                realCash += inv.customer.paid;
+            if (inv.type === 'active' && inv.customer && num(inv.customer.paid) > 0) {
+                realCash += num(inv.customer.paid);
             }
             // البيع المباشر السريع (كاش أو إلكتروني)
             else if (inv.type === 'cash') {
-                realCash += inv.total;
+                realCash += num(inv.total);
             } else if (inv.type === 'electronic') {
-                realElectronic += inv.total;
+                realElectronic += num(inv.total);
             }
             // طلب تم استلامه وتسليمه في نفس اليوم! (عربون + متبقي)
             else if (inv.type === 'archived' && inv.customer) {
                 // نضيف العربون
-                realCash += (inv.customer.paid || 0); 
+                realCash += num(inv.customer.paid);
                 // المتبقي تتم معالجته كدفعة منفصلة في مسار payments لتجنب التكرار
                 // لذلك لا نجمعه من هنا!
             }
@@ -374,7 +726,7 @@ window.recalculateDailySales = () => {
     // 2. خصم المصروفات لليوم الحالي
     (localData.expenses || []).forEach(exp => {
         if (exp.date === todayStr) { 
-            realCash -= exp.amount; 
+            realCash -= num(exp.amount);
         }
     });
     
@@ -384,26 +736,20 @@ window.recalculateDailySales = () => {
             
             // المبالغ الموجبة (كاش داخل للصندوق)
             if (
-                pay.type === 'تسديد دين' || 
-                pay.type === 'اشتراك VIP' || 
-                pay.type === 'تجديد VIP' || 
+                pay.type === 'تسديد دين' ||
+                pay.type === 'اشتراك VIP' ||
+                pay.type === 'تجديد VIP' ||
                 pay.type === 'ترقية VIP' ||
                 pay.type === 'دفع مختلط (VIP + كاش)' ||
                 pay.type === 'دفع كاش (متبقي طلب)' ||
                 pay.type === 'دفع إلكتروني (متبقي طلب)'
             ) {
-                // التدخل الجراحي: نضمن عدم الجمع المزدوج للدفع المختلط
-                if(pay.type !== 'دفع مختلط (VIP + كاش)') {
-                    if(pay.type !== 'دفع إلكتروني (متبقي طلب)') {
-                        realCash += pay.amount;
-                    } else {
-                        realElectronic += pay.amount; // الدفع الإلكتروني
-                    }
-                }
+                if (pay.type === 'دفع إلكتروني (متبقي طلب)') realElectronic += num(pay.amount);
+                else realCash += num(pay.amount);
             }
             // المبالغ السالبة (كاش خارج من الصندوق)
             else if (pay.type === 'إلغاء اشتراك VIP') {
-                realCash -= pay.amount;
+                realCash -= num(pay.amount);
             }
         }
     });
@@ -414,30 +760,32 @@ window.recalculateDailySales = () => {
 };
 
 function saveDataToCloud() {
-    window.recalculateDailySales(); // فلتر الأمان: إعادة حساب الصندوق قبل الحفظ
-    
-    // التدخل الجراحي: رفع المسارات الفرعية فقط لمنع التدمير اللحظي (Race Condition) للفواتير والصرفيات
-    // التدخل الجراحي: تحويل المصفوفات إلى كائنات مفهرسة بالـ ID لمنع ظاهرة التكرار في فايربيس
-    const toObj = (arr) => arr.reduce((acc, item) => { 
-        if(item && item.id) acc[item.id] = item; 
-        return acc; 
-    }, {});
+    window.recalculateDailySales();
+    cacheLocalData();
+    if (!cloudReady) return;
 
     const updates = {};
-    if(localData.catalog) updates['royal_data/catalog'] = toObj(localData.catalog);
-    if(localData.operatingCosts) updates['royal_data/operatingCosts'] = localData.operatingCosts;
-    if(localData.debts) updates['royal_data/debts'] = toObj(localData.debts);
-    if(localData.partnerTx) updates['royal_data/partnerTx'] = toObj(localData.partnerTx);
-    if(localData.subscriptions) updates['royal_data/subscriptions'] = toObj(localData.subscriptions);
-    if(localData.payments) updates['royal_data/payments'] = toObj(localData.payments);
-    if(localData.settings) {
+    const upsertCollection = (key, records) => {
+        asList(records).forEach(item => {
+            if (item && item.id) updates['royal_data/' + key + '/' + item.id] = item;
+        });
+    };
+
+    upsertCollection('catalog', localData.catalog);
+    upsertCollection('debts', localData.debts);
+    upsertCollection('partnerTx', localData.partnerTx);
+    upsertCollection('subscriptions', localData.subscriptions);
+    upsertCollection('payments', localData.payments);
+
+    if (localData.settings) {
         updates['royal_data/settings/name'] = localData.settings.name;
         updates['royal_data/settings/phone'] = localData.settings.phone;
         updates['royal_data/settings/address'] = localData.settings.address;
-        if(localData.settings.invoiceTemplate) updates['royal_data/settings/invoiceTemplate'] = localData.settings.invoiceTemplate;
-        if(localData.settings.shiftTemplate) updates['royal_data/settings/shiftTemplate'] = localData.settings.shiftTemplate;
+        if (localData.settings.invoiceTemplate) updates['royal_data/settings/invoiceTemplate'] = localData.settings.invoiceTemplate;
+        if (localData.settings.shiftTemplate) updates['royal_data/settings/shiftTemplate'] = localData.settings.shiftTemplate;
     }
 
+    if (Object.keys(updates).length === 0) return;
     update(ref(database), updates).then(() => {
         updateUI();
     }).catch((error) => {
@@ -448,22 +796,24 @@ function saveDataToCloud() {
 
 // دالة المراقبة (سجل الحركات) - تسجل كل حركة تلقائياً
 window.logAction = (actionType, details, amount = 0, snapshot = null) => {
-    if(!localData.logs) localData.logs = [];
+    if (!localData.logs) localData.logs = [];
     const realT = getRealTime();
+    let safeSnapshot = null;
+    if (snapshot !== null && snapshot !== undefined) {
+        try { safeSnapshot = JSON.parse(JSON.stringify(snapshot)); } catch (_) { safeSnapshot = null; }
+    }
     const newLog = {
-        id: 'LOG-' + realT.timestamp + '-' + Math.floor(Math.random() * 1000),
+        id: 'LOG-' + realT.timestamp + '-' + Math.floor(Math.random() * 1000000),
         date: realT.date,
         time: realT.time,
         timestamp: realT.timestamp,
-        type: actionType,
-        details: details,
-        amount: amount,
-        snapshot: snapshot
+        type: asText(actionType),
+        details: asText(details),
+        amount: num(amount),
+        snapshot: safeSnapshot
     };
     localData.logs.push(newLog);
-    import("https://www.gstatic.com/firebasejs/10.8.1/firebase-database.js").then(({ set, ref }) => {
-        set(ref(database, 'royal_data/logs/' + newLog.id), newLog);
-    });
+    set(ref(database, 'royal_data/logs/' + newLog.id), newLog);
 };
 // ==========================================
 // --- برمجة قائمة الهامبرغر الجانبية ---
@@ -554,8 +904,8 @@ window.closeModals = () => { document.querySelectorAll('.modal-overlay').forEach
 // ---------------- نظام رسائل التأكيد المخصصة ----------------
 let pendingConfirmAction = null;
 window.showConfirm = (msg, actionCallback, title = 'تأكيد الحذف', btnText = 'نعم، احذف نهائياً') => {
-    document.getElementById('custom-confirm-title').innerHTML = title;
-    document.getElementById('custom-confirm-btn').innerHTML = btnText;
+    document.getElementById('custom-confirm-title').textContent = title;
+    document.getElementById('custom-confirm-btn').textContent = btnText;
     document.getElementById('custom-confirm-msg').innerText = msg;
     pendingConfirmAction = actionCallback;
     document.getElementById('modal-custom-confirm').style.display = 'flex';
@@ -568,23 +918,73 @@ window.executeConfirm = () => {
     if(pendingConfirmAction) pendingConfirmAction();
     window.closeConfirmModal();
 };
-window.checkAdminPassword = () => {
-    const inputPass = document.getElementById('admin-password').value;
-    // التدخل الجراحي: جلب الرمز من السحابة مباشرة لحظة التحقق فقط
-    get(ref(database, 'royal_data/settings/password')).then((snapshot) => {
-        const realPassword = snapshot.val() || "ahmed2003";
-        if(inputPass === realPassword) {
-            secureAdminToken = "AUTH_ROYAL_" + Math.random().toString(36).substring(2, 15);
-            sessionStorage.setItem('active_screen', 'admin'); 
-            window.closeModals();
-            document.getElementById('main-screen').style.display = 'none';
-            document.getElementById('admin-screen').classList.add('active-screen');
-            document.getElementById('admin-password').value = '';
-            window.updateAdminDashboard();
-        } else { 
-            window.showAlert('رمز الدخول خاطئ!', 'error'); 
+async function verifyAdminPassword(value, options) {
+    const opts = options || {};
+    /* المسار السريع: مستمع royal_data الحي يعيد توليد التوكن المحلي عند أي تغيير
+       للسحابة، فالتحقق منه فوري ودقيق — لا انتظار 2.5 ثانية ولا ثقل على الأجهزة الضعيفة. */
+    if (!opts.preferCloud && localStorage.getItem(ADMIN_PASSWORD_HASH_KEY)) {
+        const localMatch = await verifyCachedAdminPassword(value);
+        if (localMatch || cloudReady) return localMatch;
+    }
+    let realPassword = null;
+    let cloudReachable = false;
+    try {
+        const snapshot = await Promise.race([
+            get(ref(database, 'royal_data/settings/password')),
+            new Promise((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 2500))
+        ]);
+        cloudReachable = true;
+        realPassword = snapshot.val();
+    } catch (error) {
+        console.warn('تعذّر التحقق من كلمة مرور السحابة، سيتم استخدام التحقق المحلي.', error);
+    }
+
+    if (cloudReachable && !localStorage.getItem('royal_password_change_pending')) {
+        const numericPassword = await reconcileNumericAdminPassword(realPassword);
+        if (numericPassword === null) return verifyCachedAdminPassword(value);
+        if (numericPassword) {
+            await rememberAdminPassword(numericPassword);
+            return String(value) === numericPassword;
         }
-    });
+    }
+    if (!cloudReachable && !localStorage.getItem(ADMIN_PASSWORD_HASH_KEY)) return null;
+    return verifyCachedAdminPassword(value);
+}
+
+/* فتح لوحة الأدمن في دالة واحدة: تتكفّل شاشة القفل المشتركة بندائها بعد الموشن،
+   وتُستدعى مباشرة حين تكون الشاشة غير محمّلة. */
+window.openAdminScreen = () => {
+    const admin = document.getElementById('admin-screen');
+    if (!admin) return;
+    window.closeModals();
+    const main = document.getElementById('main-screen');
+    if (main) main.style.display = 'none';
+    admin.classList.add('active-screen');
+    sessionStorage.setItem('active_screen', 'admin');
+    window.dispatchEvent(new CustomEvent('royal-login-verified'));
+    // اللوحة تُرسم بعد إطارين: لا زحف ولا تأخير لحظة انتهاء الحركة
+    requestAnimationFrame(() => setTimeout(() => { if (isAdminActive()) window.updateAdminDashboard(); }, 0));
+};
+window.checkAdminPassword = async () => {
+    const inputPass = String(document.getElementById('admin-password').value || '').trim();
+    if (!/^\d{4}$/.test(inputPass)) {
+        window.showAlert('رمز الدخول يجب أن يكون 4 أرقام فقط', 'error');
+        return false;
+    }
+    let verified = null;
+    try { verified = await verifyAdminPassword(inputPass); } catch (_) {}
+    if (verified === true) {
+        secureAdminToken = "AUTH_ROYAL_" + Math.random().toString(36).substring(2, 15);
+        sessionStorage.setItem('active_screen', 'admin');
+        const field = document.getElementById('admin-password');
+        if (field) field.value = '';
+        if (!window.royalLoginPresent) window.openAdminScreen();
+    } else if (verified === null) {
+        if (!window.royalLoginPresent) window.showAlert('تعذّر التحقق من رمز الدخول حالياً. تحقق من الاتصال أو افتح النظام مرة واحدة وهو متصل.', 'error');
+    } else {
+        if (!window.royalLoginPresent) window.showAlert('رمز الدخول خاطئ!', 'error');
+    }
+    return verified;
 };
 // ---------------- نظام الإشعارات المنزلقة (Toast Notifications) ----------------
 window.showAlert = (msg, type = 'warning') => {
@@ -600,7 +1000,7 @@ window.showAlert = (msg, type = 'warning') => {
 
     toast.innerHTML = `
         ${icon}
-        <span>${msg}</span>
+        <span>${window.escapeHTML(msg)}</span>
         <div class="toast-progress"></div>
     `;
 
@@ -654,8 +1054,8 @@ window.renderItems = () => {
             };
             
             cell.innerHTML = `
-                <i class="fa-solid ${item.icon} item-icon"></i>
-                <div class="item-name">${item.name}</div>
+                <i class="fa-solid ${window.escapeHTML(item.icon)} item-icon"></i>
+                <div class="item-name">${window.escapeHTML(item.name)}</div>
             `;
             grid.appendChild(cell);
         });
@@ -731,17 +1131,19 @@ window.openAddServiceModal = () => {
 };
 
 window.saveNewService = () => {
-    const name = document.getElementById('new-srv-name').value;
-    const icon = document.getElementById('new-srv-icon').value;
-    
+    const name = document.getElementById('new-srv-name').value.trim();
+    const selectedIcon = document.getElementById('new-srv-icon').value;
+    const icon = availableIcons.includes(selectedIcon) ? selectedIcon : availableIcons[0];
+
     // سحب القيم وإعطاء 0 كقيمة افتراضية
     const priceWash = parseFloat(document.getElementById('new-srv-price-wash').value) || 0;
     const priceIron = parseFloat(document.getElementById('new-srv-price-iron').value) || 0;
     const priceWashOnly = parseFloat(document.getElementById('new-srv-price-wash-only').value) || 0;
 
     // التأكد من كتابة الاسم على الأقل
-    if(!name) return alert('الرجاء إدخال اسم القطعة');
-    if(priceWash === 0 && priceIron === 0 && priceWashOnly === 0) return alert('يجب تسعير خدمة واحدة على الأقل!');
+    if (!name) return alert('الرجاء إدخال اسم القطعة');
+    if ([priceWash, priceIron, priceWashOnly].some(price => price < 0)) return alert('لا يمكن إدخال سعر سالب');
+    if (priceWash === 0 && priceIron === 0 && priceWashOnly === 0) return alert('يجب تسعير خدمة واحدة على الأقل!');
 
     const newItem = {
         id: 'item_' + Date.now(),
@@ -752,6 +1154,7 @@ window.saveNewService = () => {
     };
 
     localData.catalog.push(newItem);
+    set(ref(database, 'royal_data/catalog/' + newItem.id), newItem);
     saveDataToCloud();
     renderItems();
     window.closeModals();
@@ -761,7 +1164,7 @@ window.openEditServiceModal = () => {
     if(!localData.catalog || localData.catalog.length === 0) return alert('لا توجد خدمات لتعديلها');
     const select = document.getElementById('edit-srv-select');
     select.innerHTML = '<option value="" disabled selected>-- اختر الخدمة --</option>';
-    localData.catalog.forEach(item => { select.innerHTML += `<option value="${item.id}">${item.name}</option>`; });
+    localData.catalog.forEach(item => { select.innerHTML += `<option value="${window.escapeHTML(item.id)}">${window.escapeHTML(item.name)}</option>`; });
     
     document.getElementById('edit-srv-name').value = '';
     document.getElementById('edit-srv-price-wash').value = '';
@@ -812,16 +1215,18 @@ window.loadServiceToEdit = () => {
 
 window.saveEditedService = () => {
     const id = document.getElementById('edit-srv-select').value;
-    const name = document.getElementById('edit-srv-name').value;
-    const newIcon = document.getElementById('edit-srv-icon').value; // جلب الأيقونة المحددة
-    
+    const name = document.getElementById('edit-srv-name').value.trim();
+    const selectedIcon = document.getElementById('edit-srv-icon').value; // جلب الأيقونة المحددة
+    const newIcon = availableIcons.includes(selectedIcon) ? selectedIcon : 'fa-shirt';
+
     // سحب القيم وإعطاء 0 كقيمة افتراضية إذا كان الحقل فارغاً
     const priceWash = parseFloat(document.getElementById('edit-srv-price-wash').value) || 0;
     const priceIron = parseFloat(document.getElementById('edit-srv-price-iron').value) || 0;
     const priceWashOnly = parseFloat(document.getElementById('edit-srv-price-wash-only').value) || 0;
 
-    if(!id || !name) return alert('الرجاء اختيار الخدمة وتحديد الاسم');
-    if(priceWash === 0 && priceIron === 0 && priceWashOnly === 0) return alert('يجب تسعير خدمة واحدة على الأقل!');
+    if (!id || !name) return alert('الرجاء اختيار الخدمة وتحديد الاسم');
+    if ([priceWash, priceIron, priceWashOnly].some(price => price < 0)) return alert('لا يمكن إدخال سعر سالب');
+    if (priceWash === 0 && priceIron === 0 && priceWashOnly === 0) return alert('يجب تسعير خدمة واحدة على الأقل!');
 
     const index = localData.catalog.findIndex(i => i.id === id);
     if(index > -1) {
@@ -830,7 +1235,8 @@ window.saveEditedService = () => {
         localData.catalog[index].prices.wash_iron = priceWash;
         localData.catalog[index].prices.iron_only = priceIron;
         localData.catalog[index].prices.wash_only = priceWashOnly;
-        
+
+        set(ref(database, 'royal_data/catalog/' + id), localData.catalog[index]);
         saveDataToCloud();
         renderItems();
         window.closeModals();
@@ -841,7 +1247,7 @@ window.openDeleteServiceModal = () => {
     if(!localData.catalog || localData.catalog.length === 0) return alert('لا توجد خدمات لحذفها');
     const select = document.getElementById('delete-srv-select');
     select.innerHTML = '<option value="" disabled selected>-- اختر الخدمة لحذفها --</option>';
-    localData.catalog.forEach(item => { select.innerHTML += `<option value="${item.id}">${item.name}</option>`; });
+    localData.catalog.forEach(item => { select.innerHTML += `<option value="${window.escapeHTML(item.id)}">${window.escapeHTML(item.name)}</option>`; });
     document.getElementById('modal-delete-service').style.display = 'flex';
 };
 
@@ -852,6 +1258,7 @@ window.confirmDeleteService = () => {
     const index = localData.catalog.findIndex(i => i.id === id);
     if(index > -1) {
         localData.catalog.splice(index, 1);
+        remove(ref(database, 'royal_data/catalog/' + id));
         saveDataToCloud();
         renderItems();
         window.closeModals();
@@ -929,7 +1336,7 @@ window.adjustDiscount = (amount) => {
         return window.showAlert('أضف قطعاً للسلة أولاً قبل وضع الخصم!', 'warning');
     }
 
-    let startVal = parseFloat(discountInput.value) || 0;
+    let startVal = Math.max(0, parseFloat(discountInput.value) || 0);
     let endVal = startVal + amount;
     
     if (endVal < 0) endVal = 0;
@@ -998,8 +1405,8 @@ window.adjustDiscount = (amount) => {
 window.renderCart = () => {
     const tbody = document.getElementById('cart-items');
     if (!tbody) return;
-    tbody.innerHTML = '';
-    
+    const rows = [];
+
     let subTotal = 0;
     
     // 1. حساب المنتجات والمجموع الفرعي
@@ -1010,10 +1417,10 @@ window.renderCart = () => {
         if(item.service === 'wash_iron') serviceClass = 'srv-wash-iron';
         else if(item.service === 'wash_only') serviceClass = 'srv-wash-only';
 
-        tbody.innerHTML += `
+        rows.push(`
             <tr>
                 <td>${index + 1}</td>
-                <td>${item.name} <br><span class="service-type ${serviceClass}">${item.serviceName}</span></td>
+                <td>${window.escapeHTML(item.name)} <br><span class="service-type ${serviceClass}">${window.escapeHTML(item.serviceName)}</span></td>
                 <td>${money(item.price)}</td>
                 <td>
                     <div class="qty-controls">
@@ -1027,14 +1434,20 @@ window.renderCart = () => {
                     ${itemTotal.toLocaleString()}
                 </td>
             </tr>
-        `;
+        `);
     });
+    renderRows(tbody, rows);
     
     // 2. حساب الخصم وقفل الحماية الذكي
     const discountInput = document.getElementById('cart-discount');
     let discountVal = 0;
     if (discountInput && discountInput.value) {
-        discountVal = parseFloat(discountInput.value) || 0;
+        discountVal = num(discountInput.value);
+        if (discountVal < 0) {
+            discountVal = 0;
+            discountInput.value = '0';
+            window.showAlert('لا يمكن إدخال خصم سالب.', 'error');
+        }
     }
     
     // فلتر 1: منع إضافة أي خصم إذا كانت السلة فارغة
@@ -1100,7 +1513,10 @@ window.renderCart = () => {
 function renderCart() { window.renderCart(); }
 
 function generateInvoiceID() {
-    return 'ROYAL-' + Math.random().toString(36).substr(2, 4).toUpperCase() + Date.now().toString().slice(-4);
+    const unique = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    return 'ROYAL-' + unique;
 }
 
 // ---------------- نظام البيع (تسجيل الطلبات) ----------------
@@ -1115,7 +1531,11 @@ window.openCheckoutModal = () => {
             document.getElementById('checkout-phone').value = inv.customer.phone || '';
             document.getElementById('checkout-pickup-date').value = inv.customer.pickupDate || '';
             document.getElementById('checkout-pickup-time').value = inv.customer.pickupTime || '';
-            document.getElementById('checkout-deposit').value = inv.customer.paid || 0;
+            const depositInput = document.getElementById('checkout-deposit');
+            depositInput.value = inv.customer.paid || 0;
+            const historical = inv.date !== getRealTime().date;
+            depositInput.disabled = historical;
+            depositInput.title = historical ? 'العربون مثبت بقيمته الأصلية لحماية حسابات اليوم السابق' : '';
         }
     } else {
         // وضع "طلب جديد": تصفير الحقول
@@ -1123,7 +1543,10 @@ window.openCheckoutModal = () => {
         document.getElementById('checkout-phone').value = '';
         document.getElementById('checkout-pickup-date').value = '';
         document.getElementById('checkout-pickup-time').value = '';
-        document.getElementById('checkout-deposit').value = '0';
+        const depositInput = document.getElementById('checkout-deposit');
+        depositInput.value = '0';
+        depositInput.disabled = false;
+        depositInput.title = '';
     }
     
     document.getElementById('modal-checkout').style.display = 'flex';
@@ -1170,29 +1593,46 @@ function getNextDailyNumber() {
 }
 
 window.confirmOrder = () => {
-    const name = window.escapeHTML(document.getElementById('checkout-name').value);
-    const phone = window.escapeHTML(document.getElementById('checkout-phone').value);
+    const name = document.getElementById('checkout-name').value.trim();
+    const phone = document.getElementById('checkout-phone').value.trim();
     const pickupDate = document.getElementById('checkout-pickup-date').value;
     const pickupTime = document.getElementById('checkout-pickup-time').value;
-    const newDeposit = parseFloat(document.getElementById('checkout-deposit').value) || 0;
-    
-    if(!name) return window.showAlert('يرجى إدخال اسم الزبون.', 'warning');
-    
+    const newDeposit = num(document.getElementById('checkout-deposit').value);
+
+    if (!name) return window.showAlert('يرجى إدخال اسم الزبون.', 'warning');
+    if (newDeposit < 0) return window.showAlert('لا يمكن إدخال عربون سالب.', 'error');
+
     // حساب المجموع الفرعي والخصم والمبلغ الكلي
     const subTotal = currentCart.reduce((sum, item) => sum + (num(item.price) * num(item.qty)), 0);
     const discountVal = num(document.getElementById('cart-discount').value);
+    if (discountVal < 0) return window.showAlert('لا يمكن إدخال خصم سالب.', 'error');
     const total = Math.max(0, subTotal - discountVal);
-    
-    if(newDeposit > total) return window.showAlert('العربون أكبر من المبلغ الكلي!', 'error');
+
+    let editingIndex = -1;
+    let oldInv = null;
+    let depositToSave = newDeposit;
+    if (editingInvoiceId) {
+        editingIndex = localData.invoices.findIndex(i => i.id === editingInvoiceId);
+        if (editingIndex === -1) return window.showAlert('لم أعد العثور على الطلب، حدّث الصفحة.', 'error');
+        oldInv = localData.invoices[editingIndex];
+        if (oldInv.type !== 'active') return window.showAlert('لم يعد هذا الطلب نشطاً؛ تم إلغاء التعديل لحماية الفاتورة.', 'error');
+
+        const originalDeposit = num(oldInv.customer ? oldInv.customer.paid : 0);
+        const sameDay = oldInv.date === getRealTime().date;
+        if (!sameDay && Math.abs(newDeposit - originalDeposit) > 0.001) {
+            return window.showAlert('لا يمكن تغيير عربون طلب من يوم سابق حتى لا تتغيّر حسابات الأيام السابقة.', 'warning');
+        }
+        depositToSave = sameDay ? newDeposit : originalDeposit;
+    }
+
+    if (depositToSave > total) return window.showAlert('العربون أكبر من المبلغ الكلي!', 'error');
 
     let savedInvoice = null;
 
     // === حالة (تعديل طلب موجود) ===
     if (editingInvoiceId) {
-        const index = localData.invoices.findIndex(i => i.id === editingInvoiceId);
-        if (index === -1) return window.showAlert('لم أعد العثور على الطلب، حدّث الصفحة.', 'error');
-        const oldInv = localData.invoices[index];
-        const oldDeposit = num(oldInv.customer ? oldInv.customer.paid : 0);
+        const index = editingIndex;
+        const oldInvoiceSnapshot = JSON.parse(JSON.stringify(oldInv));
 
         // لقطة قبل الكتابة فوق الملاحظات واسم الزبون، لأن منها نعرف إن كانت الفاتورة على باقة VIP
         const vipSnapshot = {
@@ -1200,24 +1640,18 @@ window.confirmOrder = () => {
             ownerName: oldInv.customer ? (oldInv.customer.name || '') : ''
         };
         
-        // القاعدة المالية: إذا تغير العربون، نعدل الصندوق لليوم الحالي حصراً
-        const depositDifference = newDeposit - oldDeposit;
-        if (depositDifference !== 0 && getRealTime().date === oldInv.date) {
-            localData.dailySalesCash += depositDifference;
-        }
-
         localData.invoices[index].items = [...currentCart];
         localData.invoices[index].total = total;
         localData.invoices[index].subTotal = subTotal;
         localData.invoices[index].discount = discountVal;
         localData.invoices[index].notes = document.getElementById('cart-notes').value;
-        localData.invoices[index].customer = { name, phone, pickupDate, pickupTime, paid: newDeposit, remaining: total - newDeposit };
+        localData.invoices[index].customer = { name, phone, pickupDate, pickupTime, paid: depositToSave, remaining: total - depositToSave };
         savedInvoice = localData.invoices[index];
 
         // إعادة موازنة باقة VIP إن كانت الفاتورة مدفوعة منها، ثم تُكتب النتيجة مع الفاتورة
-        window.rebalanceVipOnEdit(localData.invoices[index], total, vipSnapshot);
+        window.rebalanceVipOnEdit(localData.invoices[index], total, vipSnapshot, depositToSave);
 
-        window.logAction('تعديل طلب', `تعديل طلب رقم: ${oldInv.dailyNumber || oldInv.id}`, total, { oldInvoice: oldInv, newCart: currentCart });
+        window.logAction('تعديل طلب', `تعديل طلب رقم: ${oldInv.dailyNumber || oldInv.id}`, total, { oldInvoice: oldInvoiceSnapshot, newCart: currentCart });
         
         // paymentType غير المرسل إذا كان undefined يمنع رفض فايربيس للكتابة وتوقف الزر بصمت
         const editedPatch = {
@@ -1229,6 +1663,7 @@ window.confirmOrder = () => {
             customer: localData.invoices[index].customer
         };
         if (localData.invoices[index].paymentType) editedPatch.paymentType = localData.invoices[index].paymentType;
+        if (localData.invoices[index].subscriptionId) editedPatch.subscriptionId = localData.invoices[index].subscriptionId;
         update(ref(database, 'royal_data/invoices/' + editingInvoiceId), editedPatch);
         
         window.showAlert('تم حفظ التعديلات بنجاح!', 'success');
@@ -1260,7 +1695,6 @@ window.confirmOrder = () => {
 
         localData.invoices.push(invoice);
         savedInvoice = invoice;
-        if(newDeposit > 0) localData.dailySalesCash += newDeposit;
 
         window.logAction('تسجيل طلب جديد', `رقم تسلسلي: ${dailyNum} | للزبون: ${name}`, newDeposit, invoice);
         set(ref(database, 'royal_data/invoices/' + invoice.id), invoice);
@@ -1278,11 +1712,16 @@ window.confirmOrder = () => {
     window.closeModals();
 
     // نقل الطباعة للخلفية (Asynchronous) لكي لا تجمد الواجهة وتمنع الإغلاق
-    if (savedInvoice && document.getElementById('auto-print') && document.getElementById('auto-print').checked) {
+    if (savedInvoice && autoPrintEnabled()) {
         // الطباعة تُطبع من السجل الذي حُفظ للتو، لا من آخر عنصر في المصفوفة
         const targetInvoice = savedInvoice;
         setTimeout(() => {
-            try { window.printInvoice(targetInvoice); } catch(e) { console.error("خطأ في الطباعة", e); }
+            try {
+                const printing = window.printInvoice(targetInvoice);
+                if (printing && typeof printing.catch === 'function') {
+                    printing.catch(e => console.error("خطأ في الطباعة", e));
+                }
+            } catch(e) { console.error("خطأ في الطباعة", e); }
         }, 400); // تأخير بسيط جداً ريثما تنغلق النافذة بانسيابية
     }
     
@@ -1312,7 +1751,7 @@ window.filterCheckoutCustomerNames = (val) => {
         matches.slice(0, 5).forEach(c => {
             let div = document.createElement('div');
             div.className = 'autocomplete-item';
-            div.innerHTML = `${c.name} <span style="color:#888; font-size:12px;">(${c.phone || 'بدون رقم'})</span>`;
+            div.innerHTML = `${window.escapeHTML(c.name)} <span style="color:#888; font-size:12px;">(${window.escapeHTML(c.phone || 'بدون رقم')})</span>`;
             div.onclick = () => {
                 document.getElementById('checkout-name').value = c.name;
                 document.getElementById('checkout-phone').value = c.phone || '';
@@ -1339,7 +1778,7 @@ document.addEventListener('click', function (e) {
 // ---------------- الفواتير السابقة (عرض، تعديل، حذف) ----------------
 window.openPreviousInvoices = () => {
     const tbody = document.getElementById('invoices-list-body');
-    tbody.innerHTML = '';
+    const rows = [];
 
     let filterText = document.getElementById('inv-search-text')?.value.toLowerCase() || '';
     let dateFilter = document.getElementById('inv-date-filter')?.value;
@@ -1365,33 +1804,39 @@ window.openPreviousInvoices = () => {
         let customerName = inv.customer ? inv.customer.name.toLowerCase() : '';
         if (filterText && !inv.id.toLowerCase().includes(filterText) && !customerName.includes(filterText)) return;
 
-        let typeStr = inv.type === 'cash' ? 'نقدي (كاش)' : (inv.type === 'electronic' ? 'إلكتروني' : 'آجل');
-        tbody.innerHTML += `
+        let typeStr = inv.paymentType === 'cash' || inv.type === 'cash'
+            ? 'نقدي (كاش)'
+            : (inv.paymentType === 'electronic' || inv.type === 'electronic'
+                ? 'إلكتروني'
+                : (inv.paymentType === 'credit' || inv.type === 'credit' ? 'آجل' : 'مستلم'));
+        rows.push(`
             <tr>
-                <td>${inv.date}</td>
-                <td>${inv.id}</td>
+                <td>${window.escapeHTML(inv.date || '-')}</td>
+                <td>${window.escapeHTML(inv.customer?.name || 'بدون اسم')}</td>
                 <td>${typeStr}</td>
                 <td>${money(inv.total)}</td>
                 <td>
-                    <i class="fa-solid fa-eye action-icon" onclick='window.viewInvoice("${inv.id}")' title="عرض"></i>
-                    <i class="fa-solid fa-pen action-icon" style="color: #4a90e2;" onclick='window.editInvoice("${inv.id}")' title="تعديل"></i>
-                    <i class="fa-solid fa-trash action-icon" style="color: var(--red-danger);" onclick='window.deleteInvoice("${inv.id}")' title="حذف"></i>
+                    <i class="fa-solid fa-eye action-icon" onclick="window.viewInvoice(${window.escapeJS(inv.id)})" title="عرض"></i>
+                    <i class="fa-solid fa-pen action-icon" style="color: #4a90e2;" onclick="window.editInvoice(${window.escapeJS(inv.id)})" title="تعديل"></i>
+                    <i class="fa-solid fa-trash action-icon" style="color: var(--red-danger);" onclick="window.deleteInvoice(${window.escapeJS(inv.id)})" title="حذف"></i>
                 </td>
             </tr>
-        `;
+        `);
     });
+    renderRows(tbody, rows);
     document.getElementById('modal-invoices').style.display = 'flex';
 };
 
 window.editInvoice = (id) => {
     const invoice = localData.invoices.find(i => i.id === id);
     if(!invoice) return window.showAlert('لم يتم العثور على الطلب في الذاكرة، حدّث الصفحة ثم حاول مجدداً.', 'error');
-    if(invoice.type === 'credit') return window.showAlert('عذراً، لا يمكن تعديل فواتير البيع الآجل.', 'error');
+    if (invoice.type === 'credit') return window.showAlert('عذراً، لا يمكن تعديل فواتير البيع الآجل.', 'error');
+    if (invoice.type === 'archived') return window.showAlert('هذه الفاتورة تم تسليمها وأرشفتها ولا يمكن تعديلها.', 'error');
 
     const items = asList(invoice.items);
     if (items.length === 0) return window.showAlert('هذا الطلب لا يحتوي قطعاً قابلة للتعديل.', 'warning');
 
-    currentCart = JSON.parse(JSON.stringify(items));
+    currentCart = normalizeCart(JSON.parse(JSON.stringify(items)));
     document.getElementById('cart-notes').value = invoice.notes || '';
     
     // جلب الخصم القديم للفاتورة وعرضه
@@ -1409,36 +1854,67 @@ window.editInvoice = (id) => {
 };
 
 // يعيد موازنة خصم باقة VIP بعد تعديل مجاميع الفاتورة، بنفس قواعد الدفع عند الاستلام
-window.rebalanceVipOnEdit = (inv, newTotal, info) => {
+window.rebalanceVipOnEdit = (inv, newTotal, info, deposit) => {
     if (!info.wasVip) return;
 
-    const sub = (localData.subscriptions || []).find(s => s.customerName === info.ownerName);
+    const subscriptions = asList(localData.subscriptions);
+    const sub = subscriptions.find(item => item.id && item.id === inv.subscriptionId)
+        || subscriptions.find(item => item.customerName === info.ownerName);
     if (!sub) return;
 
-    const invInSub = (sub.invoices || []).findIndex(i => i.id === inv.id);
+    const subInvoices = asList(sub.invoices);
+    const invInSub = subInvoices.findIndex(item => item.id === inv.id);
     if (invInSub === -1) return;
 
-    // إرجاع الرصيد القديم للباقة ثم خصم الرصيد الجديد حسب المبلغ المعدّل
-    sub.consumedAmount -= (sub.invoices[invInSub].deducted || 0);
+    const depositAmount = Math.min(Math.max(0, num(deposit)), Math.max(0, num(newTotal)));
+    const dueAfterDeposit = Math.max(0, num(newTotal) - depositAmount);
 
-    const subBalance = sub.totalValue - sub.consumedAmount;
-    const newDeducted = Math.min(newTotal, subBalance);
-    const newCash = newTotal - newDeducted;
+    // إرجاع الرصيد القديم للباقة ثم خصم الرصيد الجديد حسب المبلغ المعدّل بعد العربون
+    sub.consumedAmount = Math.max(0, num(sub.consumedAmount) - num(subInvoices[invInSub].deducted));
+
+    const subBalance = Math.max(0, num(sub.totalValue) - sub.consumedAmount);
+    const newDeducted = Math.min(dueAfterDeposit, subBalance);
+    const newCash = Math.max(0, dueAfterDeposit - newDeducted);
 
     sub.consumedAmount += newDeducted;
-    sub.invoices[invInSub].deducted = newDeducted;
-    sub.invoices[invInSub].cash = newCash;
+    subInvoices[invInSub].deducted = newDeducted;
+    subInvoices[invInSub].cash = newCash;
+    sub.invoices = subInvoices;
+    inv.subscriptionId = sub.id;
 
     if (inv.customer) {
         inv.customer.remainingPaid = newCash;
         inv.customer.subDeducted = newDeducted;
+        inv.customer.remaining = 0;
+    }
+
+    // يبقى سجل الكاش مرتبطاً بالدفع الذي حصل فعلاً؛ تعديل الفاتورة لا ينشئ دفعة جديدة
+    const mixedPayments = (localData.payments || []).filter(payment => {
+        if (payment.type !== 'دفع مختلط (VIP + كاش)') return false;
+        return payment.invoiceId === inv.id || asList(payment.allocations).some(item => item.invoiceId === inv.id);
+    });
+    if (mixedPayments.length) {
+        const primary = mixedPayments[0];
+        const paymentsToRemove = newCash > 0 ? mixedPayments.slice(1) : mixedPayments;
+        if (newCash > 0) {
+            primary.amount = newCash;
+            primary.details = `متبقي فاتورة ${inv.dailyNumber || inv.id} للزبون ${sub.customerName}`;
+            if (primary.id) update(ref(database, 'royal_data/payments/' + primary.id), {
+                amount: primary.amount,
+                details: primary.details
+            });
+        }
+        paymentsToRemove.forEach(payment => {
+            if (payment.id) remove(ref(database, 'royal_data/payments/' + payment.id));
+        });
+        localData.payments = (localData.payments || []).filter(payment => !paymentsToRemove.includes(payment));
     }
 
     // يُقتطع من أول '💳' لا من '| 💳' فقط، وإلا كل تعديل يضيف سطر VIP فوق القديم
     const notesText = inv.notes || '';
     const vipMark = notesText.indexOf('💳');
     const baseNotes = vipMark === -1 ? notesText.trim() : notesText.slice(0, vipMark).replace(/\s*\|\s*$/, '').trim();
-    const remainingBalText = (sub.totalValue - sub.consumedAmount).toLocaleString();
+    const remainingBalText = (num(sub.totalValue) - sub.consumedAmount).toLocaleString();
     inv.notes = (baseNotes ? baseNotes + ' | ' : '') + `💳 دُفعت عبر فئة VIP (خُصم ${newDeducted.toLocaleString()} د.ع). المتبقي من الباقة: ${remainingBalText} د.ع.` + (newCash > 0 ? ` (المتبقي دُفع كاش: ${newCash.toLocaleString()} د.ع)` : '');
     inv.paymentType = newCash > 0 ? 'mixed' : 'subscription';
 
@@ -1447,61 +1923,81 @@ window.rebalanceVipOnEdit = (inv, newTotal, info) => {
 
 window.deleteInvoice = (id) => {
     window.showConfirm('تحذير: هل أنت متأكد من حذف هذه الفاتورة نهائياً؟ لا يمكن التراجع عن هذا الإجراء.', () => {
-        const index = localData.invoices.findIndex(i => i.id === id);
-        if(index === -1) return;
+        const index = localData.invoices.findIndex(item => item.id === id);
+        if (index === -1) return;
         const inv = localData.invoices[index];
 
         // 1. حذف الديون المرتبطة بها
-        const debtIndex = (localData.debts || []).findIndex(d => d.invoiceId === inv.id);
-        if (debtIndex > -1) {
-            const debtId = localData.debts[debtIndex].id;
-            localData.debts.splice(debtIndex, 1);
-            if (debtId) remove(ref(database, 'royal_data/debts/' + debtId));
-        }
+        const linkedDebts = (localData.debts || []).filter(debt => debt.invoiceId === inv.id);
+        linkedDebts.forEach(debt => {
+            const debtIndex = localData.debts.findIndex(item => item.id === debt.id);
+            if (debtIndex > -1) localData.debts.splice(debtIndex, 1);
+            if (debt.id) remove(ref(database, 'royal_data/debts/' + debt.id));
+        });
 
-        // 2. حذف أي دفعات مستقلة (Payments) مرتبطة برقم هذه الفاتورة (لضمان رجوع المبيعات)
-        // المطابقة تكون مع قالب السطر حرفياً: البحث عن رقم قصير مثل "2" كان يحذف دفعات فواتير أخرى (مثال: طلب 21)
-        let dailyNumTok = String(inv.dailyNumber || inv.id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        let numPattern = new RegExp('(طلب|فاتورة)\\s*' + dailyNumTok + '(\\s|$)');
-        let paymentsToDelete = (localData.payments || []).filter(p => p.details && (p.details.includes(inv.id) || numPattern.test(p.details)));
-        
-        paymentsToDelete.forEach(pDel => {
-            const pIdx = localData.payments.findIndex(p => p.id === pDel.id);
-            if(pIdx > -1) {
-                localData.payments.splice(pIdx, 1);
-                remove(ref(database, 'royal_data/payments/' + pDel.id));
+        // 2. حذف أو تعديل الدفعات المرتبطة بهوية الفاتورة immutable فقط
+        const payments = asList(localData.payments);
+        payments.filter(payment => {
+            const allocations = asList(payment.allocations);
+            return payment.invoiceId === inv.id
+                || allocations.some(allocation => allocation.invoiceId === inv.id)
+                || (!payment.invoiceId && allocations.length === 0 && asText(payment.details).includes(inv.id));
+        }).forEach(payment => {
+            const allocations = asList(payment.allocations);
+            const allocatedHere = allocations
+                .filter(allocation => allocation.invoiceId === inv.id)
+                .reduce((sum, allocation) => sum + num(allocation.amount), 0);
+            const remainingAllocations = allocations.filter(allocation => allocation.invoiceId !== inv.id);
+            const paymentIndex = localData.payments.findIndex(item => item.id === payment.id);
+
+            if (allocations.length && remainingAllocations.length) {
+                payment.amount = Math.max(0, num(payment.amount) - allocatedHere);
+                payment.allocations = remainingAllocations;
+                if (payment.invoiceId === inv.id) payment.invoiceId = '';
+                if (paymentIndex > -1) localData.payments[paymentIndex] = payment;
+                update(ref(database, 'royal_data/payments/' + payment.id), {
+                    amount: payment.amount,
+                    allocations: payment.allocations,
+                    invoiceId: payment.invoiceId || null
+                });
+            } else if (paymentIndex > -1) {
+                localData.payments.splice(paymentIndex, 1);
+                remove(ref(database, 'royal_data/payments/' + payment.id));
             }
         });
 
         // 3. إرجاع رصيد الـ VIP إذا كانت مدفوعة باشتراك
         if (inv.paymentType === 'subscription' || inv.paymentType === 'mixed' || (inv.notes && inv.notes.includes('VIP'))) {
-            const subIndex = (localData.subscriptions || []).findIndex(s => s.customerName === (inv.customer?.name || ''));
-            if (subIndex > -1) {
-                let sub = localData.subscriptions[subIndex];
-                let invInSubIndex = (sub.invoices || []).findIndex(subI => subI.id === inv.id);
+            const subscriptions = asList(localData.subscriptions);
+            const sub = subscriptions.find(item => item.id && item.id === inv.subscriptionId)
+                || subscriptions.find(item => item.customerName === (inv.customer?.name || ''));
+            if (sub) {
+                const subInvoices = asList(sub.invoices);
+                const invInSubIndex = subInvoices.findIndex(subInvoice => subInvoice.id === inv.id);
                 if (invInSubIndex > -1) {
-                    sub.consumedAmount -= sub.invoices[invInSubIndex].deducted;
-                    sub.invoices.splice(invInSubIndex, 1);
+                    sub.consumedAmount = Math.max(0, num(sub.consumedAmount) - num(subInvoices[invInSubIndex].deducted));
+                    sub.invoices = subInvoices.filter(subInvoice => subInvoice.id !== inv.id);
                     update(ref(database, 'royal_data/subscriptions/' + sub.id), sub);
                 }
             }
         }
 
         window.logAction('حذف فاتورة', 'تم حذف فاتورة رقم: ' + (inv.dailyNumber || inv.id), inv.total, inv);
-        
+
         // 4. الحذف النهائي
         localData.invoices.splice(index, 1);
         remove(ref(database, 'royal_data/invoices/' + id));
-        
+        if (pendingPickupId === id) pendingPickupId = null;
+
         // 5. إعادة حساب مبيعات اليوم بدقة من الصفر بناءً على البيانات النظيفة
         window.recalculateDailySales();
         updateUI();
-        
+
         if (document.getElementById('modal-active-orders').style.display === 'flex') {
             window.renderActiveOrders();
         } else if (document.getElementById('modal-invoices').style.display === 'flex') {
             window.openPreviousInvoices();
-        } 
+        }
     });
 };
 
@@ -1520,15 +2016,23 @@ window.viewInvoice = (id) => {
     
     document.getElementById('view-inv-type').innerText = typeDisplay;
     
-    if(invoice.type === 'credit' && invoice.customer) {
-        document.getElementById('view-inv-customer-row').style.display = 'block'; document.getElementById('view-inv-customer').innerText = invoice.customer.name;
-    } else { document.getElementById('view-inv-customer-row').style.display = 'none'; }
+    if (invoice.customer?.name) {
+        document.getElementById('view-inv-customer-row').style.display = 'block';
+        document.getElementById('view-inv-customer').innerText = invoice.customer.name;
+    } else {
+        document.getElementById('view-inv-customer-row').style.display = 'none';
+    }
 
     const tbody = document.getElementById('view-inv-items');
-    tbody.innerHTML = '';
-    asList(invoice.items).forEach(item => {
-        tbody.innerHTML += `<tr><td>${item.name}</td><td>${item.serviceName}</td><td>${item.qty}</td><td>${money(item.price * item.qty)}</td></tr>`;
-    });
+    const rows = asList(invoice.items).map(item => `
+        <tr>
+            <td>${window.escapeHTML(item.name)}</td>
+            <td>${window.escapeHTML(item.serviceName)}</td>
+            <td>${num(item.qty)}</td>
+            <td>${money(num(item.price) * num(item.qty))}</td>
+        </tr>
+    `);
+    renderRows(tbody, rows);
     document.getElementById('view-inv-total').innerText = money(invoice.total);
     document.getElementById('btn-print-from-view').onclick = () => window.printInvoice(invoice);
 
@@ -1548,7 +2052,10 @@ window.openActiveOrders = () => {
 window.renderActiveOrders = () => {
     const tbody = document.getElementById('active-orders-body');
     if(!tbody) return;
-    tbody.innerHTML = '';
+    const modal = document.getElementById('modal-active-orders');
+    const scroller = modal?.querySelector('.noir-modal-body') || modal?.querySelector('.modal-content');
+    const previousScrollTop = modal?.style.display === 'flex' && scroller ? scroller.scrollTop : 0;
+    const rows = [];
 
     let filterText = document.getElementById('active-search-text')?.value.toLowerCase().trim() || '';
 
@@ -1569,49 +2076,55 @@ window.renderActiveOrders = () => {
 
     // دالة مساعدة لتمييز النص باللون الذهبي
     const highlight = (text) => {
-        if(!filterText || typeof text !== 'string') return text;
-        const regex = new RegExp(`(${filterText})`, "gi");
-        return text.replace(regex, `<span style="background-color: rgba(212, 175, 55, 0.4); color: var(--gold); border-radius: 3px; padding: 0 2px;">$1</span>`);
+        const value = window.escapeHTML(asText(text));
+        if (!filterText) return value;
+        const safeFilter = window.escapeHTML(filterText).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = new RegExp(`(${safeFilter})`, 'gi');
+        return value.replace(regex, '<span style="background-color: rgba(212, 175, 55, 0.4); color: var(--gold); border-radius: 3px; padding: 0 2px;">$1</span>');
     };
 
     activeOrders.forEach(inv => {
-        let custName = inv.customer ? inv.customer.name : 'بدون اسم';
-        let custPhone = inv.customer ? (inv.customer.phone || '-') : '-';
-        let dailyStr = inv.dailyNumber ? inv.dailyNumber.toString() : '';
+        let custName = asText(inv.customer ? inv.customer.name : 'بدون اسم');
+        let custPhone = asText(inv.customer ? (inv.customer.phone || '-') : '-');
+        let dailyStr = asText(inv.dailyNumber);
 
         // إذا كان هناك فلتر ولم يطابق أي حقل، نتجاوزه
         if (filterText && !custName.toLowerCase().includes(filterText) && !custPhone.includes(filterText) && !dailyStr.includes(filterText)) return;
 
-        let pickupInfo = (inv.customer && inv.customer.pickupDate) ? `${inv.customer.pickupDate} ${inv.customer.pickupTime||''}` : 'غير محدد';
+        let pickupInfo = (inv.customer && inv.customer.pickupDate) ? `${inv.customer.pickupDate} ${inv.customer.pickupTime || ''}` : 'غير محدد';
         let remaining = (inv.customer) ? inv.customer.remaining : inv.total;
         let deposit = (inv.customer) ? inv.customer.paid : 0;
+        const safeInvoiceId = window.escapeHTML(inv.id);
 
-        tbody.innerHTML += `
-            <tr>
+        rows.push(`
+            <tr data-order-id="${safeInvoiceId}" title="اضغط لفتح التسليم واختيار الدفع">
                 <td style="font-weight: 900; font-size: 18px; color: var(--gold);">${highlight(dailyStr) || '-'}</td>
                 <td style="font-weight: bold;">${highlight(custName)}</td>
                 <td>${highlight(custPhone)}</td>
-                <td>${pickupInfo}</td>
+                <td>${window.escapeHTML(pickupInfo)}</td>
                 <td style="font-weight:bold;">${money(inv.total)}</td>
                 <td style="color:var(--green-success);">${money(deposit)}</td>
                 <td style="color:var(--red-danger); font-weight:900;">${money(remaining)}</td>
                 <td>
-                    <button class="btn-royal-action" style="background:var(--gold-gradient); color:#000; border:none; padding: 5px 12px;" onclick="window.confirmPickup('${inv.id}')"><i class="fa-solid fa-handshake"></i> تسليم</button>
-                    <i class="fa-solid fa-eye action-icon" style="color: var(--gold); font-size: 16px; margin: 0 5px;" onclick='window.viewInvoice("${inv.id}")' title="عرض التفاصيل بسرعة"></i>
-                    <i class="fa-solid fa-pen action-icon" style="color: #4a90e2; font-size: 16px; margin: 0 5px;" onclick='window.editInvoice("${inv.id}")' title="تعديل القطع"></i>
-                    <i class="fa-solid fa-trash action-icon" style="color: var(--red-danger); font-size: 16px; margin: 0 5px;" onclick='window.deleteInvoice("${inv.id}")' title="حذف وإلغاء الطلب"></i>
+                    <i class="fa-solid fa-eye action-icon" style="color: var(--gold); font-size: 16px; margin: 0 5px;" onclick="window.viewInvoice(${window.escapeJS(inv.id)})" title="عرض التفاصيل بسرعة"></i>
+                    <i class="fa-solid fa-pen action-icon" style="color: #4a90e2; font-size: 16px; margin: 0 5px;" onclick="window.editInvoice(${window.escapeJS(inv.id)})" title="تعديل القطع"></i>
+                    <i class="fa-solid fa-trash action-icon" style="color: var(--red-danger); font-size: 16px; margin: 0 5px;" onclick="window.deleteInvoice(${window.escapeJS(inv.id)})" title="حذف وإلغاء الطلب"></i>
                 </td>
             </tr>
-        `;
+        `);
     });
+    renderRows(tbody, rows);
+    if (previousScrollTop > 0 && scroller) scroller.scrollTop = previousScrollTop;
 };
 
 // متغير عالمي لحفظ ID الطلب قيد الاستلام
 let pendingPickupId = null;
 
 window.confirmPickup = (id) => {
+    const paymentModal = document.getElementById('modal-pickup-payment');
+    if (paymentModal && paymentModal.style.display === 'flex') return;
     const inv = localData.invoices.find(i => i.id === id);
-    if(!inv) return;
+    if(!inv || inv.type !== 'active') return window.showAlert('لم أعد العثور على طلب نشط لاستلامه.', 'error');
     
     pendingPickupId = id;
     const remaining = inv.customer ? inv.customer.remaining : inv.total;
@@ -1620,6 +2133,13 @@ window.confirmPickup = (id) => {
     window.closeModals(); // نغلق المستودع مؤقتاً
     document.getElementById('modal-pickup-payment').style.display = 'flex';
 };
+
+window.handleActiveOrderClick = (event) => {
+    const row = event.target.closest('#active-orders-body tr[data-order-id]');
+    if (!row || event.target.closest('button, .action-icon, a, input, select, textarea, label')) return;
+    window.confirmPickup(row.dataset.orderId);
+};
+document.addEventListener('click', window.handleActiveOrderClick);
 
 // توجيه الدفع
 window.finalizePickup = (paymentType) => {
@@ -1642,7 +2162,7 @@ window.openPickupCreditModal = () => {
     });
     
     uniqueCustomers.forEach(c => {
-        select.innerHTML += `<option value="${c.name}" data-phone="${c.phone || ''}">${c.name}</option>`;
+        select.innerHTML += `<option value="${window.escapeHTML(c.name)}" data-phone="${window.escapeHTML(c.phone || '')}">${window.escapeHTML(c.name)}</option>`;
     });
 
     // جلب بيانات الطلب الحالي لملء الحقول تلقائياً
@@ -1666,86 +2186,101 @@ window.selectExistingCustomer = () => {
 
 // تنفيذ البيع الآجل
 window.confirmPickupCredit = () => {
-    const name = window.escapeHTML(document.getElementById('credit-new-name').value.trim());
-    const phone = window.escapeHTML(document.getElementById('credit-new-phone').value.trim());
-    const paidNow = parseFloat(document.getElementById('credit-paid-now').value) || 0;
-    
-    if(!name) return window.showAlert('يرجى إدخال اسم الزبون لتسجيل الذمة', 'warning');
+    const name = document.getElementById('credit-new-name').value.trim();
+    const phone = document.getElementById('credit-new-phone').value.trim();
+    const paidNow = num(document.getElementById('credit-paid-now').value);
 
-    const inv = localData.invoices.find(i => i.id === pendingPickupId);
-    if(!inv) return;
-    
-    let originalRemaining = inv.customer ? inv.customer.remaining : inv.total;
-    if(paidNow > originalRemaining) return window.showAlert('المبلغ المسدد أكبر من المتبقي للطلب!', 'error');
+    if (!name) return window.showAlert('يرجى إدخال اسم الزبون لتسجيل الذمة', 'warning');
+    if (paidNow < 0) return window.showAlert('لا يمكن إدخال مبلغ سالب.', 'error');
 
-    const finalRemaining = originalRemaining - paidNow; 
+    const inv = localData.invoices.find(item => item.id === pendingPickupId);
+    if (!inv || inv.type !== 'active') return window.showAlert('لم أعد العثور على طلب نشط لاستلامه.', 'error');
+
+    const originalRemaining = num(inv.customer ? inv.customer.remaining : inv.total);
+    if (paidNow > originalRemaining) return window.showAlert('المبلغ المسدد أكبر من المتبقي للطلب!', 'error');
+
+    const finalRemaining = originalRemaining - paidNow;
 
     // تسجيل دين جديد
     const realT = getRealTime();
-    const debtId = 'DEBT-' + realT.timestamp;
+    const debtId = 'DEBT-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7);
     const newDebt = {
-        id: debtId, date: realT.date, 
-        name: name, phone: phone, invoiceId: inv.id, 
-        total: inv.total, paid: (inv.customer ? inv.customer.paid : 0) + paidNow, 
+        id: debtId, timestamp: realT.timestamp, time: realT.time, date: realT.date,
+        name, phone, invoiceId: inv.id,
+        total: num(inv.total), paid: num(inv.customer ? inv.customer.paid : 0) + paidNow,
         remaining: finalRemaining
     };
-    if(!localData.debts) localData.debts = [];
+    if (!localData.debts) localData.debts = [];
     localData.debts.push(newDebt);
     set(ref(database, 'royal_data/debts/' + debtId), newDebt);
 
     // تحديث الفاتورة للأرشفة
-    inv.type = 'archived'; inv.paymentType = 'credit'; 
-    if(!inv.customer) inv.customer = {};
+    inv.type = 'archived'; inv.paymentType = 'credit';
+    if (!inv.customer) inv.customer = {};
     inv.customer.name = name; inv.customer.phone = phone;
-    inv.customer.remainingPaid = paidNow; 
-    inv.customer.remaining = finalRemaining; 
+    inv.customer.remainingPaid = paidNow;
+    inv.customer.remaining = finalRemaining;
 
     update(ref(database, 'royal_data/invoices/' + inv.id), {
         type: 'archived', paymentType: 'credit', customer: inv.customer
     });
 
-    if(paidNow > 0) localData.dailySalesCash += paidNow; 
+    if (paidNow > 0) {
+        const paymentId = 'PAY-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7);
+        const newPayment = {
+            id: paymentId, timestamp: realT.timestamp, date: realT.date, time: realT.time,
+            invoiceId: inv.id, type: 'دفع كاش (متبقي طلب)', amount: paidNow,
+            details: `استلام متبقي طلب ${inv.dailyNumber || inv.id}`
+        };
+        if (!localData.payments) localData.payments = [];
+        localData.payments.push(newPayment);
+        set(ref(database, 'royal_data/payments/' + paymentId), newPayment);
+    }
+
     window.logAction('تسليم طلب (ذمة)', `للزبون ${name} - سدد: ${paidNow} ومتبقي: ${finalRemaining}`, paidNow, inv);
-    
+
     window.recalculateDailySales(); updateUI();
+    pendingPickupId = null;
     document.getElementById('modal-pickup-credit').style.display = 'none';
     document.getElementById('modal-pickup-payment').style.display = 'none';
-    window.openActiveOrders(); 
+    window.openActiveOrders();
     window.showAlert('تم تسجيل الذمة وتسليم الطلب بنجاح!', 'success');
 };
 
 // التدخل الجراحي: التنفيذ الطبيعي للكاش والإلكتروني مع تسجيل الدفعة المستقلة
 window.executeNormalPickup = (paymentType) => {
-    const inv = localData.invoices.find(i => i.id === pendingPickupId);
-    if(!inv) return;
-    const remainingToPay = inv.customer ? inv.customer.remaining : inv.total;
-    
-    inv.type = 'archived'; inv.paymentType = paymentType; 
-    if(inv.customer) {
+    const inv = localData.invoices.find(item => item.id === pendingPickupId);
+    if (!inv || inv.type !== 'active') return window.showAlert('لم أعد العثور على طلب نشط لاستلامه.', 'error');
+    const remainingToPay = num(inv.customer ? inv.customer.remaining : inv.total);
+
+    inv.type = 'archived'; inv.paymentType = paymentType;
+    if (inv.customer) {
         inv.customer.remainingPaid = remainingToPay;
         inv.customer.remaining = 0;
     }
-    
+
     // إنشاء الدفعة المالية للمبلغ المتبقي لتسجيلها في اليوم الحالي (منع السفر عبر الزمن)
     const realT = getRealTime();
-    if(remainingToPay > 0) {
+    if (remainingToPay > 0) {
         const paymentTypeStr = paymentType === 'cash' ? 'دفع كاش (متبقي طلب)' : 'دفع إلكتروني (متبقي طلب)';
-        const paymentId = 'PAY-' + realT.timestamp;
+        const paymentId = 'PAY-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7);
         const newPayment = {
-            id: paymentId, timestamp: realT.timestamp, date: realT.date,
-            type: paymentTypeStr, amount: remainingToPay, details: `استلام متبقي طلب ${inv.dailyNumber || inv.id}`
+            id: paymentId, timestamp: realT.timestamp, date: realT.date, time: realT.time,
+            invoiceId: inv.id, type: paymentTypeStr, amount: remainingToPay,
+            details: `استلام متبقي طلب ${inv.dailyNumber || inv.id}`
         };
-        if(!localData.payments) localData.payments = [];
+        if (!localData.payments) localData.payments = [];
         localData.payments.push(newPayment);
         set(ref(database, 'royal_data/payments/' + paymentId), newPayment);
     }
 
-    update(ref(database, 'royal_data/invoices/' + inv.id), { type: 'archived', paymentType: paymentType, customer: inv.customer });
-    
-    window.logAction('تسليم طلب', `الدفع: ${paymentType==='cash'?'كاش':'إلكتروني'}`, remainingToPay, inv);
+    update(ref(database, 'royal_data/invoices/' + inv.id), { type: 'archived', paymentType, customer: inv.customer });
+
+    window.logAction('تسليم طلب', `الدفع: ${paymentType === 'cash' ? 'كاش' : 'إلكتروني'}`, remainingToPay, inv);
     saveDataToCloud(); // إعادة الحساب ورفع التحديثات
+    pendingPickupId = null;
     document.getElementById('modal-pickup-payment').style.display = 'none';
-    window.openActiveOrders(); 
+    window.openActiveOrders();
     window.showAlert('تم تسليم الطلب بنجاح!', 'success');
 };
 
@@ -1753,14 +2288,14 @@ window.executeNormalPickup = (paymentType) => {
 window.openExpensesModal = () => { document.getElementById('modal-expenses').style.display = 'flex'; };
 
 window.saveExpense = () => {
-    const detail = document.getElementById('expense-detail').value;
-    const amount = parseFloat(document.getElementById('expense-amount').value);
-    if(!detail || isNaN(amount)) return alert('يرجى ملء الحقول');
+    const detail = document.getElementById('expense-detail').value.trim();
+    const amount = num(document.getElementById('expense-amount').value);
+    if(!detail || !Number.isFinite(amount) || amount <= 0) return alert('يرجى إدخال وصف ومبلغ صحيح أكبر من صفر');
 
     if(!localData.expenses) localData.expenses = [];
     const realT = getRealTime();
     const newExpense = { 
-        id: 'EXP-' + realT.timestamp,
+        id: 'EXP-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7),
         timestamp: realT.timestamp,
         date: realT.date, 
         detail: detail, 
@@ -1768,7 +2303,6 @@ window.saveExpense = () => {
     };
     localData.expenses.push(newExpense);
     
-    localData.dailySalesCash -= amount;
     window.logAction('إضافة مصروف', detail, amount);
     
     // التدخل الجراحي: حقن مباشر في السحابة
@@ -1785,96 +2319,84 @@ window.saveExpense = () => {
 // دالة عرض الصرفيات السابقة (مرتبة من الأحدث للأقدم)
 window.openPreviousExpenses = () => {
     const tbody = document.getElementById('expenses-list-body');
-    tbody.innerHTML = '';
-    
-    // سحب الصرفيات مع الاحتفاظ برقم الفهرس الأصلي (لتسهيل التعديل والحذف) وترتيبها
-    const sorted = (localData.expenses || []).map((e, index) => ({...e, originalIndex: index}))
-        .sort((a, b) => (b.timestamp || b.originalIndex) - (a.timestamp || a.originalIndex));
-    
-    sorted.forEach(exp => {
-        // التدخل الجراحي: تعقيم التفاصيل قبل طباعتها
+    const sorted = [...(localData.expenses || [])].sort((a, b) => num(b.timestamp) - num(a.timestamp));
+    const rows = sorted.map(exp => {
         const safeDetail = window.escapeHTML(exp.detail);
-        tbody.innerHTML += `
+        return `
             <tr>
-                <td>${exp.date}</td>
+                <td>${window.escapeHTML(exp.date)}</td>
                 <td>${safeDetail}</td>
-                <td style="color:var(--red-danger); font-weight:bold;">${exp.amount.toLocaleString()}</td>
+                <td style="color:var(--red-danger); font-weight:bold;">${money(exp.amount)}</td>
                 <td>
-                    <i class="fa-solid fa-pen action-icon" style="color: #4a90e2;" onclick='window.openEditExpense(${exp.originalIndex})' title="تعديل"></i>
-                    <i class="fa-solid fa-trash action-icon" style="color: var(--red-danger);" onclick='window.deleteExpense(${exp.originalIndex})' title="حذف"></i>
+                    <i class="fa-solid fa-pen action-icon" style="color: #4a90e2;" onclick="window.openEditExpense(${window.escapeJS(exp.id)})" title="تعديل"></i>
+                    <i class="fa-solid fa-trash action-icon" style="color: var(--red-danger);" onclick="window.deleteExpense(${window.escapeJS(exp.id)})" title="حذف"></i>
                 </td>
             </tr>
         `;
     });
-    
+
+    renderRows(tbody, rows);
     document.getElementById('modal-expenses').style.display = 'none';
     document.getElementById('modal-edit-expense').style.display = 'none';
     document.getElementById('modal-previous-expenses').style.display = 'flex';
 };
 
-// متغير للاحتفاظ برقم المصروف قيد التعديل
-let editingExpenseIndex = null;
+// متغير للاحتفاظ بهوية المصروف قيد التعديل
+let editingExpenseId = null;
 
-window.openEditExpense = (index) => {
-    const exp = localData.expenses[index];
-    if(!exp) return;
-    editingExpenseIndex = index;
+window.openEditExpense = (id) => {
+    const exp = localData.expenses.find(item => item.id === id);
+    if (!exp) return;
+    editingExpenseId = id;
     document.getElementById('edit-expense-detail').value = exp.detail;
     document.getElementById('edit-expense-amount').value = exp.amount;
-    
+
     document.getElementById('modal-previous-expenses').style.display = 'none';
     document.getElementById('modal-edit-expense').style.display = 'flex';
 };
 
 window.saveEditedExpense = () => {
-    const newDetail = document.getElementById('edit-expense-detail').value;
-    const newAmount = parseFloat(document.getElementById('edit-expense-amount').value);
-    if(!newDetail || isNaN(newAmount)) return alert('يرجى ملء الحقول بشكل صحيح');
+    const newDetail = document.getElementById('edit-expense-detail').value.trim();
+    const newAmount = num(document.getElementById('edit-expense-amount').value);
+    if (!newDetail || newAmount <= 0) return alert('يرجى ملء الحقول بمبلغ صحيح أكبر من صفر');
 
-    const oldExp = localData.expenses[editingExpenseIndex];
-    
-    if(oldExp.date === getRealTime().date) {
-        localData.dailySalesCash += oldExp.amount; 
-        localData.dailySalesCash -= newAmount;     
-    }
+    const index = localData.expenses.findIndex(item => item.id === editingExpenseId);
+    if (index === -1) return window.showAlert('لم أعد العثور على المصروف، حدّث الصفحة.', 'error');
+    const oldExpenseSnapshot = JSON.parse(JSON.stringify(localData.expenses[index]));
 
-    localData.expenses[editingExpenseIndex].detail = newDetail;
-    localData.expenses[editingExpenseIndex].amount = newAmount;
-    window.logAction('تعديل مصروف', 'تعديل من: ' + oldExp.detail, newAmount, { oldExpense: oldExp, newExpense: {detail: newDetail, amount: newAmount} });
+    localData.expenses[index].detail = newDetail;
+    localData.expenses[index].amount = newAmount;
+    window.logAction('تعديل مصروف', 'تعديل من: ' + oldExpenseSnapshot.detail, newAmount, {
+        oldExpense: oldExpenseSnapshot,
+        newExpense: { detail: newDetail, amount: newAmount }
+    });
 
-    // التدخل الجراحي: تحديث المصروف فقط
-    if (oldExp.id) {
-        update(ref(database, 'royal_data/expenses/' + oldExp.id), {
-            detail: newDetail,
-            amount: newAmount
-        });
-    }
-    
+    update(ref(database, 'royal_data/expenses/' + editingExpenseId), {
+        detail: newDetail,
+        amount: newAmount
+    });
+
     window.recalculateDailySales();
     updateUI();
-    window.openPreviousExpenses(); 
+    window.openPreviousExpenses();
 };
 
-window.deleteExpense = (index) => {
+window.deleteExpense = (id) => {
+    const index = localData.expenses.findIndex(item => item.id === id);
+    if (index === -1) return;
+    const exp = localData.expenses[index];
     window.showConfirm('هل أنت متأكد من حذف هذا المصروف نهائياً؟ سيتم إرجاع مبلغه لصندوق اليوم.', () => {
-        const exp = localData.expenses[index];
-        
-        if(exp && exp.date === getRealTime().date) {
-            localData.dailySalesCash += exp.amount;
-        }
+        const currentIndex = localData.expenses.findIndex(item => item.id === id);
+        if (currentIndex === -1) return;
+        const currentExpense = localData.expenses[currentIndex];
+        window.logAction('حذف مصروف', currentExpense.detail, currentExpense.amount, currentExpense);
+        localData.expenses.splice(currentIndex, 1);
+        remove(ref(database, 'royal_data/expenses/' + id));
 
-        window.logAction('حذف مصروف', exp.detail, exp.amount, exp);
-        localData.expenses.splice(index, 1);
-        
-        // التدخل الجراحي: حذف المصروف المباشر باستخدام مساره (إن وُجد المعرف)
-        if (exp.id) {
-            remove(ref(database, 'royal_data/expenses/' + exp.id));
-        }
-        
         window.recalculateDailySales();
         updateUI();
-        window.openPreviousExpenses(); 
-        window.showAlert('تم حذف المصروف بنجاح!', 'success'); 
+        window.openPreviousExpenses();
+        window.showAlert('تم حذف المصروف بنجاح!', 'success');
     });
 };
 
@@ -1891,9 +2413,9 @@ window.openPartnerTxModal = () => {
     setTimeout(() => { document.getElementById('partner-tx-pin').focus(); }, 100);
 };
 
-window.unlockPartnerTx = () => {
+window.unlockPartnerTx = async () => {
     const pin = document.getElementById('partner-tx-pin').value;
-    if (pin === 'ahmed2003') {
+    if (await verifyAdminPassword(pin)) {
         // الرمز صحيح، نظهر الواجهة المخفية
         document.getElementById('tx-lock-screen').style.display = 'none';
         document.getElementById('tx-main-screen').style.display = 'block';
@@ -1933,21 +2455,21 @@ window.selectTxType = (type) => {
 window.savePartnerTx = () => {
     let typeRadio = document.querySelector('input[name="partner_tx_type"]:checked');
     let account = document.getElementById('partner-tx-account').value;
-    let amount = parseFloat(document.getElementById('partner-tx-amount').value);
-    let reason = document.getElementById('partner-tx-reason').value || 'بدون تفاصيل';
+    let amount = num(document.getElementById('partner-tx-amount').value);
+    let reason = document.getElementById('partner-tx-reason').value.trim() || 'بدون تفاصيل';
 
     if (!typeRadio) return window.showAlert('يرجى اختيار نوع العملية (سحب أو إيداع)', 'warning');
     if (!account) return window.showAlert('يرجى اختيار حساب الشريك', 'warning');
-    if (isNaN(amount) || amount <= 0) return window.showAlert('يرجى إدخال مبلغ صحيح', 'warning');
+    if (!Number.isFinite(amount) || amount <= 0) return window.showAlert('يرجى إدخال مبلغ صحيح', 'warning');
 
     let type = typeRadio.value;
-    let txId = 'PTX-' + Date.now();
-    
+    const realT = getRealTime();
+    let txId = 'PTX-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7);
     let newTx = {
         id: txId,
-        timestamp: Date.now(),
-        date: new Date().toLocaleDateString(),
-        time: new Date().toLocaleTimeString(),
+        timestamp: realT.timestamp,
+        date: realT.date,
+        time: realT.time,
         type: type,
         account: account,
         amount: amount,
@@ -2019,6 +2541,13 @@ function animateValue(obj, start, end, duration) {
 }
 
 // ---------------- وظائف الآدمن ----------------
+window.royalDataRead = () => ({
+    invoices: localData.invoices || [],
+    payments: localData.payments || [],
+    debts: localData.debts || []
+});
+window.royalTodayKey = () => getRealTime().date;
+
 window.switchAdminTab = (tab, animationType = 'fade-in') => {
     if (!secureAdminToken) { window.exitToMain(); return window.showAlert('محاولة وصول غير مصرح بها!', 'error'); }
     sessionStorage.setItem('admin_tab', tab); 
@@ -2032,6 +2561,8 @@ window.switchAdminTab = (tab, animationType = 'fade-in') => {
     if (targetSection) {
         targetSection.classList.add('active');
         if (animationType !== 'none') targetSection.classList.add(animationType);
+        const adminScreen = document.getElementById('admin-screen');
+        if (adminScreen) adminScreen.scrollTop = 0;
     }
     
     document.querySelectorAll(`.admin-nav-btn[onclick*="'${tab}'"], .bottom-nav-btn[onclick*="'${tab}'"]`).forEach(btn => {
@@ -2042,6 +2573,13 @@ window.switchAdminTab = (tab, animationType = 'fade-in') => {
     if (tab === 'invoice-designer') {
         if (window.initFabricStudio) window.initFabricStudio();
     }
+
+    if (tab === 'dashboard' || tab === 'debts' || tab === 'wallet') {
+        if (window.updateAdminDashboard) window.updateAdminDashboard();
+    }
+    if (tab === 'logs' && window.renderLogs) window.renderLogs();
+    if (tab === 'subscriptions' && window.renderAdminSubs) window.renderAdminSubs();
+    if (tab === 'customers' && window.RoyalInsight?.sync) window.RoyalInsight.sync();
 
     // تعبئة حقول التخصيصات بالقيم المحفوظة عند فتح تبويبها
     if (tab === 'settings') {
@@ -2066,31 +2604,37 @@ window.updateAdminDashboard = () => {
     const isAllTime = selectedMonth === 'all';
 
     let totalSalesCash = 0; let totalSalesElectronic = 0;
-    let totalExpenses = 0; let totalCosts = 0;
-    let dailyReports = {}; 
+    let totalExpenses = 0;
+    let dailyReports = {};
+    let allDays = {};
+    const dayRec = (map, dayStr, ts) => {
+        if (!map[dayStr]) map[dayStr] = { sales: 0, expenses: 0, details: [], timestamp: ts };
+        return map[dayStr];
+    };
 
     // 1. حساب الفواتير المباشرة والعربون
     (localData.invoices || []).forEach(inv => {
         let invDate = new Date(inv.timestamp);
         let monthStr = `${invDate.getFullYear()}-${String(invDate.getMonth() + 1).padStart(2, '0')}`;
         let dayStr = inv.date;
+        const inMonth = isAllTime || monthStr === selectedMonth;
 
-        if (isAllTime || monthStr === selectedMonth) {
-            let amountCash = 0;
-            let amountElectronic = 0;
-            
-            if (inv.type === 'active' && inv.customer) amountCash = inv.customer.paid; // العربون المدفوع لحظة الطلب
-            else if (inv.type === 'cash') amountCash = inv.total;
-            else if (inv.type === 'electronic') amountElectronic = inv.total;
-            else if (inv.type === 'archived' && inv.customer) amountCash = inv.customer.paid; // العربون فقط (المتبقي في Payments)
+        let amountCash = 0;
+        let amountElectronic = 0;
+        if (inv.type === 'active' && inv.customer) amountCash = inv.customer.paid;
+        else if (inv.type === 'cash') amountCash = inv.total;
+        else if (inv.type === 'electronic') amountElectronic = inv.total;
+        else if (inv.type === 'archived' && inv.customer) amountCash = inv.customer.paid;
 
+        if (inMonth) {
             totalSalesCash += amountCash;
             totalSalesElectronic += amountElectronic;
+        }
 
-            if (amountCash > 0 || amountElectronic > 0) {
-                if(!dailyReports[dayStr]) dailyReports[dayStr] = { sales: 0, expenses: 0, details: [], timestamp: invDate.getTime() };
-                dailyReports[dayStr].sales += (amountCash + amountElectronic);
-            }
+        if (amountCash > 0 || amountElectronic > 0) {
+            const amount = amountCash + amountElectronic;
+            if (inMonth) dayRec(dailyReports, dayStr, invDate.getTime()).sales += amount;
+            dayRec(allDays, dayStr, invDate.getTime()).sales += amount;
         }
     });
 
@@ -2099,13 +2643,18 @@ window.updateAdminDashboard = () => {
         let expDate = new Date(exp.timestamp);
         let monthStr = `${expDate.getFullYear()}-${String(expDate.getMonth() + 1).padStart(2, '0')}`;
         let dayStr = exp.date;
+        const inMonth = isAllTime || monthStr === selectedMonth;
+        const detail = window.escapeHTML(exp.detail);
 
-        if (isAllTime || monthStr === selectedMonth) {
+        if (inMonth) {
             totalExpenses += exp.amount;
-            if(!dailyReports[dayStr]) dailyReports[dayStr] = { sales: 0, expenses: 0, details: [], timestamp: expDate.getTime() };
-            dailyReports[dayStr].expenses += exp.amount;
-            dailyReports[dayStr].details.push(window.escapeHTML(exp.detail));
+            const rec = dayRec(dailyReports, dayStr, expDate.getTime());
+            rec.expenses += exp.amount;
+            rec.details.push(detail);
         }
+        const allRec = dayRec(allDays, dayStr, expDate.getTime());
+        allRec.expenses += exp.amount;
+        allRec.details.push(detail);
     });
 
     // 3. حساب الدفعات المستقلة (مسار payments) - المنقذ للرصيد
@@ -2113,54 +2662,68 @@ window.updateAdminDashboard = () => {
         let payDate = new Date(pay.timestamp);
         let monthStr = `${payDate.getFullYear()}-${String(payDate.getMonth() + 1).padStart(2, '0')}`;
         let dayStr = pay.date;
+        const inMonth = isAllTime || monthStr === selectedMonth;
+        if (inMonth) dayRec(dailyReports, dayStr, payDate.getTime());
+        const allRec = dayRec(allDays, dayStr, payDate.getTime());
+        const put = (value) => {
+            if (inMonth) dailyReports[dayStr].sales += value;
+            allRec.sales += value;
+        };
+        const note = (text) => {
+            if (inMonth) dailyReports[dayStr].details.push(text);
+            allRec.details.push(text);
+        };
 
-        if (isAllTime || monthStr === selectedMonth) {
-            if(!dailyReports[dayStr]) dailyReports[dayStr] = { sales: 0, expenses: 0, details: [], timestamp: payDate.getTime() };
-            
-            // الدفعات الإلكترونية
-            if (pay.type === 'دفع إلكتروني (متبقي طلب)') {
-                totalSalesElectronic += pay.amount;
-                dailyReports[dayStr].sales += pay.amount;
-            }
-            // خصم الأموال المسترجعة
-            else if (pay.type === 'إلغاء اشتراك VIP') {
-                totalSalesCash -= pay.amount; 
-                dailyReports[dayStr].sales -= pay.amount; 
-                dailyReports[dayStr].details.push(`استرجاع: -${pay.amount}`);
-            } 
-            // الكاش الداخل (تسديد ذمم، اشتراكات VIP، ومتبقي الطلبات)
-            else {
-                totalSalesCash += pay.amount; 
-                dailyReports[dayStr].sales += pay.amount; 
-                if (pay.type.includes('VIP')) dailyReports[dayStr].details.push(`VIP: +${pay.amount}`);
-            }
+        if (pay.type === 'دفع إلكتروني (متبقي طلب)') {
+            if (inMonth) totalSalesElectronic += pay.amount;
+            put(pay.amount);
+        } else if (pay.type === 'إلغاء اشتراك VIP') {
+            if (inMonth) totalSalesCash -= pay.amount;
+            put(-pay.amount);
+            note(`استرجاع: -${pay.amount}`);
+        } else {
+            if (inMonth) totalSalesCash += pay.amount;
+            put(pay.amount);
+            if (String(pay.type || '').includes('VIP')) note(`VIP: +${pay.amount}`);
         }
     });
 
-    // 4. التكاليف التشغيلية
-    (localData.operatingCosts || []).forEach(c => { totalCosts += c.amount; });
-    let netProfit = (totalSalesCash + totalSalesElectronic) - totalExpenses - totalCosts;
+    window.royalDailyIndex = allDays;
+    let netProfit = (totalSalesCash + totalSalesElectronic) - totalExpenses;
+    const totalSales = totalSalesCash + totalSalesElectronic;
 
     // تحديث الأرقام العلوية للآدمن
     document.getElementById('admin-month-sales-cash').innerText = totalSalesCash.toLocaleString() + ' د.ع';
     document.getElementById('admin-month-sales-electronic').innerText = totalSalesElectronic.toLocaleString() + ' د.ع';
     document.getElementById('admin-month-expenses').innerText = totalExpenses.toLocaleString() + ' د.ع';
-    document.getElementById('admin-month-costs').innerText = totalCosts.toLocaleString() + ' د.ع';
-    document.getElementById('admin-net-profit').innerText = netProfit.toLocaleString() + ' د.ع';
+    const netEl = document.getElementById('admin-net-profit');
+    netEl.innerText = netProfit.toLocaleString() + ' د.ع';
+    netEl.classList.toggle('is-negative', netProfit < 0);
+
+    let periodLabel = 'كل الفترات';
+    if (!isAllTime) {
+        const [year, month] = selectedMonth.split('-').map(Number);
+        const periodDate = new Date(year, month - 1, 1);
+        if (!isNaN(periodDate.getTime())) {
+            periodLabel = new Intl.DateTimeFormat('ar-IQ', { month: 'long', year: 'numeric' }).format(periodDate);
+        }
+    }
+    document.getElementById('admin-period-label').textContent = periodLabel;
+    document.getElementById('admin-month-sales-total').innerText = totalSales.toLocaleString() + ' د.ع';
+    document.getElementById('admin-expense-rate').innerText = (totalSales > 0 ? (totalExpenses / totalSales * 100).toFixed(1) : '0') + '%';
+    document.getElementById('admin-net-formula').innerText = `المبيعات ${totalSales.toLocaleString()} − المصروفات ${totalExpenses.toLocaleString()} د.ع`;
 
     // توليد جدول التقارير اليومية
     const dailyTbody = document.getElementById('admin-daily-reports-body');
-    dailyTbody.innerHTML = '';
     const sortedDays = Object.keys(dailyReports).sort((a, b) => dailyReports[b].timestamp - dailyReports[a].timestamp);
-
-    sortedDays.forEach(day => {
-        let data = dailyReports[day];
-        let dayName = new Intl.DateTimeFormat('ar-IQ', { weekday: 'long' }).format(new Date(data.timestamp));
-        let net = data.sales - data.expenses;
-        
-        dailyTbody.innerHTML += `
-            <tr>
-                <td>${day}</td>
+    const dailyRows = sortedDays.map(day => {
+        const data = dailyReports[day];
+        const dayName = new Intl.DateTimeFormat('ar-IQ', { weekday: 'long' }).format(new Date(data.timestamp));
+        const net = data.sales - data.expenses;
+        const safeDay = window.escapeHTML(day);
+        return `
+            <tr class="interactive-row" data-day="${safeDay}" tabindex="0" role="button" aria-label="عرض حركات يوم ${safeDay}">
+                <td><span class="day-date">${safeDay}</span><i class="fa-solid fa-chevron-left day-open-icon"></i></td>
                 <td style="color:var(--gold);">${dayName}</td>
                 <td style="color:var(--green-success); font-weight:bold;">${data.sales.toLocaleString()}</td>
                 <td style="color:var(--red-danger); font-weight:bold;">${data.expenses.toLocaleString()}</td>
@@ -2169,6 +2732,8 @@ window.updateAdminDashboard = () => {
             </tr>
         `;
     });
+    dailyTbody.innerHTML = dailyRows.join('') || '<tr class="empty-row"><td colspan="6">لا توجد حركات مالية في هذه الفترة.</td></tr>';
+    document.getElementById('admin-days-count').innerText = `${sortedDays.length} يوم`;
 
     // قسم الديون
     const debtsTbody = document.getElementById('debts-table-body');
@@ -2194,14 +2759,6 @@ window.updateAdminDashboard = () => {
         </tr>`;
     }
 
-    // قسم التكاليف التشغيلية
-    const costsTbody = document.getElementById('costs-table-body');
-    costsTbody.innerHTML = (localData.operatingCosts || []).map(c => `<tr>
-            <td>${window.escapeHTML(c.date)}</td>
-            <td>${window.escapeHTML(c.name)}</td>
-            <td style="font-weight:bold; color:var(--red-danger);">${c.amount.toLocaleString()}</td>
-        </tr>`).join('');
-
     // ==========================================
     // --- محرك الذكاء المالي: إحصائيات الزبائن ---
     // ==========================================
@@ -2209,19 +2766,15 @@ window.updateAdminDashboard = () => {
 
     // تجميع البيانات من الفواتير لجميع الأوقات
     (localData.invoices || []).forEach(inv => {
-        if (inv.customer && inv.customer.name && inv.customer.name.trim() !== "" && inv.customer.name !== "عميل نقدي") {
-            let cName = inv.customer.name;
-            if (!customerAnalytics[cName]) {
-                customerAnalytics[cName] = { name: cName, spent: 0, visits: 0, phone: inv.customer.phone || '-' };
+        const customerName = String(inv.customer?.name || '').trim();
+        if (customerName && customerName !== 'عميل نقدي') {
+            if (!customerAnalytics[customerName]) {
+                customerAnalytics[customerName] = { name: customerName, spent: 0, visits: 0, phone: inv.customer.phone || '-' };
             }
-            customerAnalytics[cName].visits += 1;
-            
-            // حساب المبلغ المدفوع الكلي من هذه الفاتورة
-            if (inv.type === 'active' || inv.type === 'archived') {
-                customerAnalytics[cName].spent += (inv.total || 0); // نجمع القيمة الكلية للفاتورة لتقييم قوة الزبون
-            } else {
-                customerAnalytics[cName].spent += inv.total;
-            }
+            customerAnalytics[customerName].visits += 1;
+            customerAnalytics[customerName].spent += inv.type === 'cash' || inv.type === 'electronic'
+                ? num(inv.total)
+                : num(inv.customer.paid) + num(inv.customer.remainingPaid) + num(inv.customer.subDeducted);
         }
     });
 
@@ -2238,7 +2791,7 @@ window.updateAdminDashboard = () => {
         spendersHTML += `
             <div class="customer-stat-item">
                 <div class="customer-stat-header">
-                    <span style="color:var(--text-white);">${c.name}</span>
+                    <span style="color:var(--text-white);">${window.escapeHTML(c.name)}</span>
                     <span style="color:var(--green-success);">${c.spent.toLocaleString()} د.ع</span>
                 </div>
                 <div class="customer-stat-bar-bg">
@@ -2261,7 +2814,7 @@ window.updateAdminDashboard = () => {
         visitorsHTML += `
             <div class="customer-stat-item">
                 <div class="customer-stat-header">
-                    <span style="color:var(--text-white);">${c.name}</span>
+                    <span style="color:var(--text-white);">${window.escapeHTML(c.name)}</span>
                     <span style="color:#4a90e2;">${c.visits} زيارات</span>
                 </div>
                 <div class="customer-stat-bar-bg">
@@ -2276,33 +2829,33 @@ window.updateAdminDashboard = () => {
     // ==========================================
     // --- الحسابات التراكمية للمحفظة (الشركاء) ---
     // ==========================================
-    let lifetimeSales = 0, lifetimeExpenses = 0, lifetimeCosts = 0;
+    let lifetimeSales = 0, lifetimeExpenses = 0;
 
     // 1. حساب المبيعات من الفواتير
     (localData.invoices || []).forEach(inv => {
-        if (inv.type === 'active' || inv.type === 'archived') lifetimeSales += (inv.customer ? inv.customer.paid : 0);
-        else if (inv.type === 'cash' || inv.type === 'electronic') lifetimeSales += inv.total;
+        if (inv.type === 'active' || inv.type === 'archived') lifetimeSales += num(inv.customer?.paid);
+        else if (inv.type === 'cash' || inv.type === 'electronic') lifetimeSales += num(inv.total);
     });
 
     // 2. حساب المبيعات من مسار الدفعات المستقلة (هذا كان الثقب الأسود)
     (localData.payments || []).forEach(pay => {
-        if (pay.type === 'إلغاء اشتراك VIP') lifetimeSales -= pay.amount;
-        else lifetimeSales += pay.amount;
+        if (pay.type === 'إلغاء اشتراك VIP') lifetimeSales -= num(pay.amount);
+        else lifetimeSales += num(pay.amount);
     });
     
-    // 3. المصروفات والتكاليف
-    (localData.expenses || []).forEach(e => lifetimeExpenses += e.amount);
-    (localData.operatingCosts || []).forEach(c => lifetimeCosts += c.amount);
+    // 3. المصروفات
+    (localData.expenses || []).forEach(e => lifetimeExpenses += num(e.amount));
 
-    let lifetimeNetProfit = lifetimeSales - lifetimeExpenses - lifetimeCosts;
+    let lifetimeNetProfit = lifetimeSales - lifetimeExpenses;
     let baseShare = lifetimeNetProfit / 2;
     let razaqBal = baseShare, shabaBal = baseShare;
 
     (localData.partnerTx || []).forEach(tx => {
+        const amount = num(tx.amount);
         if(tx.account === 'أحمد رزاق العامري') {
-            if(tx.type === 'إيداع') razaqBal += tx.amount; else razaqBal -= tx.amount;
+            if(tx.type === 'إيداع') razaqBal += amount; else razaqBal -= amount;
         } else if(tx.account === 'أحمد شاكر شبع') {
-            if(tx.type === 'إيداع') shabaBal += tx.amount; else shabaBal -= tx.amount;
+            if(tx.type === 'إيداع') shabaBal += amount; else shabaBal -= amount;
         }
     });
 
@@ -2314,54 +2867,256 @@ window.updateAdminDashboard = () => {
     }
 
     const walletTbody = document.getElementById('wallet-transactions-body');
-    if(walletTbody) {
-        walletTbody.innerHTML = '';
-        const sortedTx = [...(localData.partnerTx || [])].sort((a,b) => b.timestamp - a.timestamp);
-        
+    if (walletTbody) {
+        const sortedTx = [...(localData.partnerTx || [])].sort((a, b) => num(b.timestamp) - num(a.timestamp));
+
         const getHistoricalBal = (acc, ts) => {
-            let tS = 0, tE = 0, tC = 0;
-            (localData.invoices || []).forEach(i => {
-                if(i.timestamp <= ts) {
-                    if (i.type === 'active' || i.type === 'archived') tS += (i.customer ? i.customer.paid : 0);
-                    else if (i.type === 'cash' || i.type === 'electronic') tS += i.total;
+            let totalSales = 0, totalExpenses = 0;
+            (localData.invoices || []).forEach(invoice => {
+                if (num(invoice.timestamp) <= ts) {
+                    if (invoice.type === 'active' || invoice.type === 'archived') totalSales += num(invoice.customer?.paid);
+                    else if (invoice.type === 'cash' || invoice.type === 'electronic') totalSales += num(invoice.total);
                 }
             });
-            (localData.payments || []).forEach(p => { 
-                if(p.timestamp <= ts) {
-                    if (p.type === 'إلغاء اشتراك VIP') tS -= p.amount;
-                    else tS += p.amount;
+            (localData.payments || []).forEach(payment => {
+                if (num(payment.timestamp) <= ts) {
+                    if (payment.type === 'إلغاء اشتراك VIP') totalSales -= num(payment.amount);
+                    else totalSales += num(payment.amount);
                 }
             });
-            (localData.expenses || []).forEach(e => { if(e.timestamp <= ts) tE += e.amount; });
-            (localData.operatingCosts || []).forEach(c => { 
-                if(new Date(c.date).getTime() <= ts) tC += c.amount; 
+            (localData.expenses || []).forEach(expense => {
+                if (num(expense.timestamp) <= ts) totalExpenses += num(expense.amount);
             });
-            
-            let histBal = (tS - tE - tC) / 2;
-            (localData.partnerTx || []).forEach(t => {
-                if(t.account === acc && t.timestamp <= ts) {
-                    if(t.type === 'إيداع') histBal += t.amount; else histBal -= t.amount;
+
+            let historicalBalance = (totalSales - totalExpenses) / 2;
+            (localData.partnerTx || []).forEach(transaction => {
+                if (transaction.account === acc && num(transaction.timestamp) <= ts) {
+                    if (transaction.type === 'إيداع') historicalBalance += num(transaction.amount);
+                    else historicalBalance -= num(transaction.amount);
                 }
             });
-            return histBal;
+            return historicalBalance;
         };
 
-        sortedTx.forEach(tx => {
-            let typeColor = tx.type === 'إيداع' ? 'var(--green-success)' : 'var(--red-danger)';
-            let icon = tx.type === 'إيداع' ? 'fa-arrow-down' : 'fa-arrow-up';
-            let histBal = getHistoricalBal(tx.account, tx.timestamp);
-            
-            walletTbody.innerHTML += `<tr>
-                <td style="font-size:13px; color:var(--text-gray);">${tx.date} <br> ${tx.time}</td>
-                <td style="font-weight:bold;">${tx.account}</td>
-                <td><span style="color:${typeColor}; font-weight:bold; background:rgba(0,0,0,0.3); padding:4px 8px; border-radius:5px;"><i class="fa-solid ${icon}"></i> ${tx.type}</span></td>
-                <td style="color:var(--gold); font-weight:bold; font-size:16px;">${tx.amount.toLocaleString()}</td>
-                <td>${tx.reason || '-'}</td>
-                <td style="font-weight:900; color:${histBal >= 0 ? 'var(--green-success)' : 'var(--red-danger)'};" dir="ltr">${histBal.toLocaleString()}</td>
+        const rows = sortedTx.map(tx => {
+            const type = String(tx.type || '');
+            const typeColor = type === 'إيداع' ? 'var(--green-success)' : 'var(--red-danger)';
+            const icon = type === 'إيداع' ? 'fa-arrow-down' : 'fa-arrow-up';
+            const historicalBalance = getHistoricalBal(tx.account, num(tx.timestamp));
+            return `<tr>
+                <td style="font-size:13px; color:var(--text-gray);">${window.escapeHTML(tx.date || '-')} <br> ${window.escapeHTML(tx.time || '-')}</td>
+                <td style="font-weight:bold;">${window.escapeHTML(tx.account || '-')}</td>
+                <td><span style="color:${typeColor}; font-weight:bold; background:rgba(0,0,0,0.3); padding:4px 8px; border-radius:5px;"><i class="fa-solid ${icon}"></i> ${window.escapeHTML(type)}</span></td>
+                <td style="color:var(--gold); font-weight:bold; font-size:16px;">${num(tx.amount).toLocaleString()}</td>
+                <td>${window.escapeHTML(tx.reason || '-')}</td>
+                <td style="font-weight:900; color:${historicalBalance >= 0 ? 'var(--green-success)' : 'var(--red-danger)'};" dir="ltr">${historicalBalance.toLocaleString()}</td>
             </tr>`;
         });
+        renderRows(walletTbody, rows);
     }
 };
+
+window.viewDayTransactions = (dateStr) => {
+    const day = String(dateStr || '');
+    if (!day) return;
+    const titleEl = document.getElementById('drill-day-title');
+    if (titleEl) titleEl.textContent = day;
+
+    let totalIn = 0;
+    let totalElectronic = 0;
+    let totalOut = 0;
+    const entries = [];
+    const timeOf = (row) => {
+        if (row.time) return String(row.time);
+        const date = new Date(row.timestamp);
+        return isNaN(date.getTime()) ? '-' : date.toLocaleTimeString('ar-IQ', { hour: '2-digit', minute: '2-digit' });
+    };
+    const refOf = (row) => String(row.dailyNumber || row.id || '-').slice(-8);
+
+    (localData.invoices || []).forEach(inv => {
+        if (inv.date !== day) return;
+        const timestamp = num(inv.timestamp);
+        entries.push({ kind: 'invoice', row: inv, timestamp });
+        if (inv.type === 'electronic') totalElectronic += num(inv.total);
+        else if (inv.type === 'cash') totalIn += num(inv.total);
+        else if (inv.customer) totalIn += num(inv.customer.paid);
+    });
+
+    (localData.payments || []).forEach(pay => {
+        if (pay.date !== day) return;
+        entries.push({ kind: 'payment', row: pay, timestamp: num(pay.timestamp) });
+        if (pay.type === 'دفع إلكتروني (متبقي طلب)') totalElectronic += num(pay.amount);
+        else if (pay.type === 'إلغاء اشتراك VIP') totalOut += num(pay.amount);
+        else totalIn += num(pay.amount);
+    });
+
+    (localData.expenses || []).forEach(exp => {
+        if (exp.date !== day) return;
+        entries.push({ kind: 'expense', row: exp, timestamp: num(exp.timestamp) });
+        totalOut += num(exp.amount);
+    });
+
+    document.getElementById('drill-day-in').textContent = totalIn.toLocaleString();
+    document.getElementById('drill-day-electronic').textContent = totalElectronic.toLocaleString();
+    document.getElementById('drill-day-out').textContent = totalOut.toLocaleString();
+
+    entries.sort((a, b) => b.timestamp - a.timestamp);
+    const rows = entries.map(({ kind, row }) => {
+        const safeRef = window.escapeHTML(refOf(row));
+        const safeId = window.escapeHTML(String(row.id || ''));
+        const time = window.escapeHTML(timeOf(row));
+        let typeLabel = 'عملية';
+        let typeClass = 'payment';
+        let label = '';
+        let amount = num(row.amount);
+        let amountClass = 'positive';
+        let status = '';
+
+        if (kind === 'invoice') {
+            const isActive = row.type === 'active';
+            const isElectronic = row.type === 'electronic';
+            typeLabel = isActive ? 'تسجيل طلب' : (row.type === 'archived' ? 'تسليم طلب' : 'بيع مباشر');
+            typeClass = isActive ? 'active' : (isElectronic ? 'electronic' : 'cash');
+            label = row.customer?.name || 'عميل نقدي';
+            amount = num(row.total);
+            if (isActive) {
+                status = `<span class="drill-status pending">متبقي ${num(row.customer?.remaining).toLocaleString()}</span>`;
+            } else {
+                const collected = (row.type === 'cash' || isElectronic)
+                    ? num(row.total)
+                    : num(row.customer?.paid) + num(row.customer?.remainingPaid);
+                status = `<span class="drill-status paid">مقبوض ${collected.toLocaleString()}</span>`;
+            }
+        } else if (kind === 'payment') {
+            const isRefund = row.type === 'إلغاء اشتراك VIP';
+            typeLabel = isRefund ? 'استرجاع' : 'دفعة';
+            typeClass = isRefund ? 'expense' : 'payment';
+            label = row.details || row.type || 'حركة مالية';
+            if (isRefund) {
+                amount = -amount;
+                amountClass = 'negative';
+                status = '<span class="drill-status refund">خرج من الصندوق</span>';
+            } else {
+                status = '<span class="drill-status paid">دخل الصندوق</span>';
+            }
+        } else {
+            typeLabel = 'مصروف';
+            typeClass = 'expense';
+            label = row.detail || 'مصروف يومي';
+            amount = -amount;
+            amountClass = 'negative';
+            status = '<span class="drill-status refund">صرف</span>';
+        }
+
+        return `
+            <tr class="interactive-row" data-transaction-kind="${kind}" data-transaction-id="${safeId}" tabindex="0" role="button">
+                <td><span class="transaction-type ${typeClass}">${typeLabel}</span></td>
+                <td>${safeRef}</td>
+                <td class="drill-label">${window.escapeHTML(String(label))}</td>
+                <td dir="ltr" class="drill-time">${time}</td>
+                <td class="drill-amount ${amountClass}">${amount.toLocaleString()}</td>
+                <td>${status}</td>
+            </tr>
+        `;
+    });
+
+    const tbody = document.getElementById('drill-transactions-body');
+    tbody.innerHTML = rows.join('') || '<tr class="empty-row"><td colspan="6">لا توجد حركات مسجلة في هذا اليوم.</td></tr>';
+    document.getElementById('modal-daily-transactions').style.display = 'flex';
+};
+
+window.viewTransactionDetails = (kind, id) => {
+    const infoEl = document.getElementById('drill-cart-info');
+    const itemsSection = document.getElementById('drill-cart-items-section');
+    const itemsBody = document.getElementById('drill-cart-items-body');
+    if (!infoEl || !itemsSection || !itemsBody) return;
+
+    if (kind === 'invoice') {
+        const inv = (localData.invoices || []).find(row => String(row.id) === String(id));
+        if (!inv) return;
+        const customerName = inv.customer?.name || 'عميل نقدي';
+        const customerPhone = inv.customer?.phone || '';
+        const paid = num(inv.customer?.paid);
+        const remainingPaid = num(inv.customer?.remainingPaid);
+        const remaining = num(inv.customer?.remaining);
+        infoEl.innerHTML = `
+            <div class="drill-detail-grid">
+                <div><span>رقم القائمة</span><strong>${window.escapeHTML(String(inv.dailyNumber || inv.id || '-'))}</strong></div>
+                <div><span>التاريخ والوقت</span><strong>${window.escapeHTML(String(inv.date || '-'))} · ${window.escapeHTML(String(inv.time || '-'))}</strong></div>
+                <div><span>الزبون</span><strong>${window.escapeHTML(String(customerName))}${customerPhone ? ' · ' + window.escapeHTML(String(customerPhone)) : ''}</strong></div>
+                <div><span>إجمالي القائمة</span><strong class="positive">${num(inv.total).toLocaleString()} د.ع</strong></div>
+                <div><span>العربون</span><strong>${paid.toLocaleString()} د.ع</strong></div>
+                <div><span>المتبقي</span><strong class="${remaining > 0 ? 'negative' : 'positive'}">${remaining.toLocaleString()} د.ع</strong></div>
+            </div>
+            ${inv.notes ? `<p class="drill-notes"><strong>ملاحظات:</strong> ${window.escapeHTML(String(inv.notes))}</p>` : ''}
+        `;
+        const itemRows = (inv.items || []).map(item => `
+            <tr>
+                <td>${window.escapeHTML(String(item.name || '-'))}</td>
+                <td>${window.escapeHTML(String(item.serviceName || '-'))}</td>
+                <td>${num(item.qty).toLocaleString()}</td>
+                <td>${(num(item.price) * num(item.qty)).toLocaleString()} د.ع</td>
+            </tr>
+        `);
+        itemsBody.innerHTML = itemRows.join('') || '<tr class="empty-row"><td colspan="4">لا توجد قطع في هذه القائمة.</td></tr>';
+        itemsSection.hidden = false;
+    } else if (kind === 'expense') {
+        const exp = (localData.expenses || []).find(row => String(row.id) === String(id));
+        if (!exp) return;
+        infoEl.innerHTML = `
+            <div class="drill-detail-grid">
+                <div><span>نوع العملية</span><strong class="negative">مصروف</strong></div>
+                <div><span>التاريخ والوقت</span><strong>${window.escapeHTML(String(exp.date || '-'))} · ${window.escapeHTML(String(exp.time || '-'))}</strong></div>
+                <div><span>البيان</span><strong>${window.escapeHTML(String(exp.detail || '-'))}</strong></div>
+                <div><span>المبلغ</span><strong class="negative">${num(exp.amount).toLocaleString()} د.ع</strong></div>
+            </div>
+        `;
+        itemsSection.hidden = true;
+    } else if (kind === 'payment') {
+        const pay = (localData.payments || []).find(row => String(row.id) === String(id));
+        if (!pay) return;
+        const isRefund = pay.type === 'إلغاء اشتراك VIP';
+        infoEl.innerHTML = `
+            <div class="drill-detail-grid">
+                <div><span>نوع العملية</span><strong class="${isRefund ? 'negative' : 'positive'}">${window.escapeHTML(String(pay.type || 'دفعة'))}</strong></div>
+                <div><span>التاريخ والوقت</span><strong>${window.escapeHTML(String(pay.date || '-'))} · ${window.escapeHTML(String(pay.time || '-'))}</strong></div>
+                <div><span>البيان</span><strong>${window.escapeHTML(String(pay.details || '-'))}</strong></div>
+                <div><span>المبلغ</span><strong class="${isRefund ? 'negative' : 'positive'}">${num(pay.amount).toLocaleString()} د.ع</strong></div>
+            </div>
+        `;
+        itemsSection.hidden = true;
+    } else {
+        return;
+    }
+
+    document.getElementById('modal-transaction-details').style.display = 'flex';
+};
+
+window.closeTransactionDetails = () => {
+    document.getElementById('modal-transaction-details').style.display = 'none';
+    document.getElementById('modal-daily-transactions').style.display = 'flex';
+};
+
+document.addEventListener('click', (event) => {
+    const dayRow = event.target.closest('#admin-daily-reports-body tr[data-day]');
+    if (dayRow) {
+        window.viewDayTransactions(dayRow.dataset.day);
+        return;
+    }
+    const transactionRow = event.target.closest('#drill-transactions-body tr[data-transaction-kind]');
+    if (transactionRow) {
+        window.viewTransactionDetails(transactionRow.dataset.transactionKind, transactionRow.dataset.transactionId);
+    }
+});
+
+document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const row = event.target.closest('#admin-daily-reports-body tr[data-day], #drill-transactions-body tr[data-transaction-kind]');
+    if (!row) return;
+    event.preventDefault();
+    if (row.dataset.day) window.viewDayTransactions(row.dataset.day);
+    else window.viewTransactionDetails(row.dataset.transactionKind, row.dataset.transactionId);
+});
 
 // دوال التخصيصات الجديدة
 window.loadAllTimeStats = () => {
@@ -2374,13 +3129,13 @@ window.exportToExcel = () => {
     let csv = '\uFEFFالتاريخ,اليوم,المبيعات,المصروفات,تفاصيل الصرف,الصافي\n'; // \uFEFF ليدعم الإكسل اللغة العربية
     let rows = document.querySelectorAll('#admin-daily-reports-body tr');
     if(rows.length === 0) return window.showAlert('لا توجد بيانات لتصديرها', 'warning');
-    
+
     rows.forEach(row => {
         let cols = row.querySelectorAll('td');
         let rowData = Array.from(cols).map(c => `"${c.innerText}"`).join(',');
         csv += rowData + '\n';
     });
-    
+
     let a = document.createElement('a');
     a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
     a.download = 'تقرير_مبيعات_رويال.csv';
@@ -2396,31 +3151,21 @@ window.saveSettings = () => {
     window.showAlert('تم تحديث بيانات الطباعة بنجاح', 'success');
 };
 
-window.changePassword = () => {
+window.changePassword = async () => {
     const oldP = document.getElementById('set-old-pass').value;
     const newP = document.getElementById('set-new-pass').value;
     const confP = document.getElementById('set-confirm-pass').value;
 
-    get(ref(database, 'royal_data/settings/password')).then((snapshot) => {
-        const realPassword = snapshot.val() || "ahmed2003";
-        if (oldP !== realPassword) return window.showAlert('كلمة المرور القديمة غير صحيحة!', 'error');
-        if (newP.length < 4) return window.showAlert('كلمة المرور الجديدة قصيرة جداً', 'error');
-        if (newP !== confP) return window.showAlert('كلمات المرور الجديدة غير متطابقة!', 'error');
+    if (!/^\d{4}$/.test(newP)) return window.showAlert('الرمز الجديد يجب أن يكون 4 أرقام فقط', 'error');
+    if (newP !== confP) return window.showAlert('كلمات المرور الجديدة غير متطابقة!', 'error');
+    if (!await verifyAdminPassword(oldP, { preferCloud: true })) return window.showAlert('كلمة المرور القديمة غير صحيحة!', 'error');
 
-        set(ref(database, 'royal_data/settings/password'), newP).then(() => {
-            window.showAlert('تم تغيير كلمة المرور بنجاح!', 'success');
-            document.getElementById('set-old-pass').value = ''; document.getElementById('set-new-pass').value = ''; document.getElementById('set-confirm-pass').value = '';
-        });
-    });
-};
-
-window.addOperatingCost = () => {
-    const name = document.getElementById('cost-name').value;
-    const amount = parseFloat(document.getElementById('cost-amount').value);
-    if(!name || isNaN(amount)) return alert('الرجاء الإدخال بشكل صحيح');
-    localData.operatingCosts.push({ date: new Date().toLocaleDateString(), name, amount });
-    saveDataToCloud();
-    document.getElementById('cost-name').value = ''; document.getElementById('cost-amount').value = '';
+    await set(ref(database, 'royal_data/settings/password'), newP);
+    await rememberAdminPassword(newP);
+    window.showAlert('تم تغيير كلمة المرور بنجاح!', 'success');
+    document.getElementById('set-old-pass').value = '';
+    document.getElementById('set-new-pass').value = '';
+    document.getElementById('set-confirm-pass').value = '';
 };
 
 let currentDebtCustomerName = null;
@@ -2441,153 +3186,190 @@ document.addEventListener('click', (e) => {
 });
 
 window.confirmPayDebt = () => {
-    let payAmount = parseFloat(document.getElementById('debt-pay-amount').value);
-    if (!payAmount || payAmount <= 0) return window.showAlert('الرجاء إدخال مبلغ صحيح', 'error');
+    const payAmount = num(document.getElementById('debt-pay-amount').value);
+    if (!Number.isFinite(payAmount) || payAmount <= 0) return window.showAlert('الرجاء إدخال مبلغ صحيح', 'error');
 
-    // استخراج ديون هذا الزبون النشطة
-    let customerDebts = (localData.debts || []).filter(d => d.name === currentDebtCustomerName && d.remaining > 0);
-    let totalDebt = customerDebts.reduce((sum, d) => sum + d.remaining, 0);
+    const customerDebts = (localData.debts || [])
+        .filter(d => d.name === currentDebtCustomerName && num(d.remaining) > 0)
+        .sort((a, b) => num(a.timestamp) - num(b.timestamp)
+            || String(a.date || '').localeCompare(String(b.date || ''))
+            || String(a.id || '').localeCompare(String(b.id || '')));
+    const totalDebt = customerDebts.reduce((sum, d) => sum + num(d.remaining), 0);
 
-    if (payAmount > totalDebt) return window.showAlert('المبلغ المسدد أكبر من إجمالي الدين!', 'error');
+    if (payAmount > totalDebt + 0.001) return window.showAlert('المبلغ المسدد أكبر من إجمالي الدين!', 'error');
 
     let amountLeftToDistribute = payAmount;
+    const allocations = [];
 
-    // توزيع الدفعة على الفواتير القديمة فالأحدث
     customerDebts.forEach(debt => {
         if (amountLeftToDistribute <= 0) return;
-        
-        let dbRefIndex = localData.debts.findIndex(d => d.id === debt.id);
-        if(dbRefIndex === -1) return;
+        const dbRefIndex = localData.debts.findIndex(d => d.id === debt.id);
+        if (dbRefIndex === -1) return;
 
-        // خصم المبلغ من هذه الفاتورة
-        let amountToDeduct = Math.min(debt.remaining, amountLeftToDistribute);
-        localData.debts[dbRefIndex].remaining -= amountToDeduct;
-        localData.debts[dbRefIndex].paid += amountToDeduct;
-        
-        update(ref(database, 'royal_data/debts/' + debt.id), {
+        const debtRemaining = num(localData.debts[dbRefIndex].remaining);
+        const amountToDeduct = Math.min(debtRemaining, amountLeftToDistribute);
+        localData.debts[dbRefIndex].remaining = Math.max(0, debtRemaining - amountToDeduct);
+        localData.debts[dbRefIndex].paid = num(localData.debts[dbRefIndex].paid) + amountToDeduct;
+
+        if (debt.id) update(ref(database, 'royal_data/debts/' + debt.id), {
             remaining: localData.debts[dbRefIndex].remaining,
             paid: localData.debts[dbRefIndex].paid
         });
 
+        const invoice = debt.invoiceId
+            ? (localData.invoices || []).find(item => item.id === debt.invoiceId)
+            : null;
+        if (invoice) {
+            invoice.customer = invoice.customer || {};
+            invoice.customer.remaining = Math.max(0, num(invoice.customer.remaining) - amountToDeduct);
+            invoice.customer.remainingPaid = num(invoice.customer.remainingPaid) + amountToDeduct;
+            update(ref(database, 'royal_data/invoices/' + invoice.id), {
+                'customer/remaining': invoice.customer.remaining,
+                'customer/remainingPaid': invoice.customer.remainingPaid
+            });
+        }
+        allocations.push({ debtId: debt.id || '', invoiceId: invoice ? invoice.id : '', amount: amountToDeduct });
+
         amountLeftToDistribute -= amountToDeduct;
     });
 
-    // تسجيل العملية في المسار المالي المستقل
     const realT = getRealTime();
-    const paymentId = 'PAY-' + realT.timestamp;
+    const paymentId = 'PAY-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7);
     const newPayment = {
         id: paymentId,
         timestamp: realT.timestamp,
+        time: realT.time,
         date: realT.date,
         type: 'تسديد دين',
         amount: payAmount,
+        invoiceId: allocations.length === 1 ? allocations[0].invoiceId : '',
+        allocations,
         details: `تسديد دفعة من حساب: ${currentDebtCustomerName}`
     };
-    
-    if(!localData.payments) localData.payments = [];
+
+    if (!localData.payments) localData.payments = [];
     localData.payments.push(newPayment);
-    // التدخل الجراحي: حقن الدفعة مباشرة عبر الصندوق الأسود
     set(ref(database, 'royal_data/payments/' + paymentId), newPayment);
 
-    localData.dailySalesCash += payAmount; 
-    window.logAction('تسديد دين', `تسديد دفعة من حساب: ${currentDebtCustomerName}`, payAmount, { debtName: currentDebtCustomerName, amountPaid: payAmount });
+    window.logAction('تسديد دين', `تسديد دفعة من حساب: ${currentDebtCustomerName}`, payAmount, {
+        debtName: currentDebtCustomerName,
+        amountPaid: payAmount,
+        allocations
+    });
 
-    saveDataToCloud(); window.updateAdminDashboard(); window.closeModals();
+    window.recalculateDailySales();
+    saveDataToCloud();
+    window.updateAdminDashboard();
+    window.closeModals();
     window.showAlert('تم تسديد الدفعة وتوزيعها بنجاح', 'success');
 };
 
 // دالة المشاهدة العميقة والمحلل الذكي (Deep View) - نسخة واجهة المستخدم الأنيقة
 window.viewLogDetails = (id) => {
-    const log = localData.logs.find(l => l.id === id);
-    if(!log || !log.snapshot) return;
+    const log = (localData.logs || []).find(item => item.id === id);
+    if (!log || !log.snapshot) return;
 
+    const type = String(log.type || '');
+    const details = window.escapeHTML(log.details || '-');
+    const snap = asRecord(log.snapshot);
+    const customer = asRecord(snap.customer);
     let contentHTML = `<div style="margin-bottom: 15px; border-bottom: 1px dashed var(--gold); padding-bottom: 10px;">
-                            <span style="color:var(--text-gray);">نوع الإجراء:</span> 
-                            <strong style="color:var(--gold); font-size:18px;">${log.type}</strong>
+                            <span style="color:var(--text-gray);">نوع الإجراء:</span>
+                            <strong style="color:var(--gold); font-size:18px;">${window.escapeHTML(type)}</strong>
                        </div>`;
 
-    const snap = log.snapshot;
-
-    // دالة مساعدة لإنشاء جدول صغير يعرض قطع الفاتورة
-    const renderItemsTable = (items) => {
-        if(!items || items.length === 0) return '<p style="color:var(--red-danger);">لا توجد عناصر</p>';
-        let rows = items.map(i => `<tr><td style="border:1px solid #444; padding:5px;">${i.name} (${i.serviceName})</td><td style="border:1px solid #444; padding:5px;">${i.qty}</td><td style="border:1px solid #444; padding:5px;">${money(i.price * i.qty)}</td></tr>`).join('');
+    const renderItemsTable = items => {
+        const safeItems = asList(items);
+        if (!safeItems.length) return '<p style="color:var(--red-danger);">لا توجد عناصر</p>';
+        const rows = safeItems.map(item => {
+            const row = asRecord(item);
+            return `<tr>
+                <td style="border:1px solid #444; padding:5px;">${window.escapeHTML(row.name || '-')} (${window.escapeHTML(row.serviceName || '-')})</td>
+                <td style="border:1px solid #444; padding:5px;">${num(row.qty).toLocaleString()}</td>
+                <td style="border:1px solid #444; padding:5px;">${money(num(row.price) * num(row.qty))}</td>
+            </tr>`;
+        }).join('');
         return `<table style="width:100%; text-align:right; border-collapse:collapse; margin-top:10px; font-size:14px; background:#000;">
                     <thead><tr style="background:#222;"><th style="border:1px solid #444; padding:5px;">القطعة</th><th style="border:1px solid #444; padding:5px;">العدد</th><th style="border:1px solid #444; padding:5px;">المجموع</th></tr></thead>
                     <tbody>${rows}</tbody>
                 </table>`;
     };
 
-    if (log.type.includes('فاتورة') || log.type.includes('بيع')) {
-        if (log.type === 'تعديل فاتورة') {
-            // مقارنة قبل وبعد التعديل
+    if (type.includes('فاتورة') || type.includes('بيع') || type.includes('طلب')) {
+        if (type.includes('تعديل')) {
+            const oldInvoice = asRecord(snap.oldInvoice);
+            const newTotal = asList(snap.newCart).reduce((sum, item) => sum + num(item?.price) * num(item?.qty), 0);
             contentHTML += `<div style="display:flex; gap:10px;">
                                 <div style="flex:1; background:rgba(255, 71, 87, 0.1); padding:10px; border-radius:8px; border:1px solid var(--red-danger);">
                                     <h4 style="color:var(--red-danger); margin-bottom:10px;">البيانات القديمة:</h4>
-                                    <p>المبلغ: <strong>${snap.oldInvoice.total.toLocaleString()} د.ع</strong></p>
-                                    ${renderItemsTable(snap.oldInvoice.items)}
+                                    <p>المبلغ: <strong>${num(oldInvoice.total).toLocaleString()} د.ع</strong></p>
+                                    ${renderItemsTable(oldInvoice.items)}
                                 </div>
                                 <div style="flex:1; background:rgba(46, 213, 115, 0.1); padding:10px; border-radius:8px; border:1px solid var(--green-success);">
                                     <h4 style="color:var(--green-success); margin-bottom:10px;">البيانات الجديدة:</h4>
-                                    <p>المبلغ: <strong>${log.amount.toLocaleString()} د.ع</strong></p>
+                                    <p>المبلغ: <strong>${newTotal.toLocaleString()} د.ع</strong></p>
                                     ${renderItemsTable(snap.newCart)}
                                 </div>
                             </div>`;
         } else {
-            // فاتورة محذوفة، أو مبيوعة، أو تسجيل طلب جديد، أو تسليم
-            let depositText = snap.customer ? `<p><strong>العربون المدفوع:</strong> <span style="color:var(--green-success);">${snap.customer.paid.toLocaleString()} د.ع</span></p>` : '';
-            let remainText = snap.customer ? `<p><strong>المتبقي (الذمة):</strong> <span style="color:var(--red-danger);">${snap.customer.remaining.toLocaleString()} د.ع</span></p>` : '';
-            
+            const total = Object.prototype.hasOwnProperty.call(snap, 'total') ? num(snap.total) : num(log.amount);
             contentHTML += `<div style="background:#111; padding:15px; border-radius:8px; border:1px solid #444;">
-                                <p><strong>رقم الطلب/الفاتورة:</strong> <span style="color:var(--text-gray);">${snap.dailyNumber || snap.id || '-'}</span></p>
-                                <p><strong>المبلغ الكلي:</strong> <span style="color:var(--gold);">${snap.total ? snap.total.toLocaleString() : (log.amount||0).toLocaleString()} د.ع</span></p>
-                                ${depositText}
-                                ${remainText}
+                                <p><strong>رقم الطلب/الفاتورة:</strong> <span style="color:var(--text-gray);">${window.escapeHTML(snap.dailyNumber || snap.id || '-')}</span></p>
+                                <p><strong>المبلغ الكلي:</strong> <span style="color:var(--gold);">${total.toLocaleString()} د.ع</span></p>
+                                <p><strong>العربون المدفوع:</strong> <span style="color:var(--green-success);">${num(customer.paid).toLocaleString()} د.ع</span></p>
+                                <p><strong>المتبقي (الذمة):</strong> <span style="color:var(--red-danger);">${num(customer.remaining).toLocaleString()} د.ع</span></p>
                                 <p style="margin-top:10px;"><strong>تفاصيل القطع:</strong></p>
                                 ${renderItemsTable(snap.items)}
                             </div>`;
         }
-    } else if (log.type.includes('مصروف')) {
-        if (log.type === 'تعديل مصروف') {
+    } else if (type.includes('مصروف')) {
+        if (type.includes('تعديل')) {
+            const oldExpense = asRecord(snap.oldExpense);
+            const newExpense = asRecord(snap.newExpense);
             contentHTML += `<div style="display:flex; gap:10px;">
                                 <div style="flex:1; background:rgba(255, 71, 87, 0.1); padding:10px; border-radius:8px; border:1px solid var(--red-danger);">
                                     <h4 style="color:var(--red-danger); margin-bottom:10px;">المصروف القديم:</h4>
-                                    <p style="font-size:14px;">السبب: ${snap.oldExpense.detail}</p>
-                                    <p style="font-size:14px;">المبلغ: <strong>${snap.oldExpense.amount.toLocaleString()} د.ع</strong></p>
+                                    <p style="font-size:14px;">السبب: ${window.escapeHTML(oldExpense.detail || '-')}</p>
+                                    <p style="font-size:14px;">المبلغ: <strong>${num(oldExpense.amount).toLocaleString()} د.ع</strong></p>
                                 </div>
                                 <div style="flex:1; background:rgba(46, 213, 115, 0.1); padding:10px; border-radius:8px; border:1px solid var(--green-success);">
                                     <h4 style="color:var(--green-success); margin-bottom:10px;">بعد التعديل:</h4>
-                                    <p style="font-size:14px;">السبب: ${snap.newExpense.detail}</p>
-                                    <p style="font-size:14px;">المبلغ: <strong>${snap.newExpense.amount.toLocaleString()} د.ع</strong></p>
+                                    <p style="font-size:14px;">السبب: ${window.escapeHTML(newExpense.detail || '-')}</p>
+                                    <p style="font-size:14px;">المبلغ: <strong>${num(newExpense.amount).toLocaleString()} د.ع</strong></p>
                                 </div>
                             </div>`;
         } else {
             contentHTML += `<div style="background:#111; padding:15px; border-radius:8px; border:1px solid #444;">
-                                <p><strong>تفاصيل المصروف:</strong> <span style="color:var(--text-gray);">${snap.detail || log.details}</span></p>
-                                <p><strong>المبلغ:</strong> <span style="color:var(--red-danger);">${(snap.amount || log.amount).toLocaleString()} د.ع</span></p>
+                                <p><strong>تفاصيل المصروف:</strong> <span style="color:var(--text-gray);">${window.escapeHTML(snap.detail || log.details || '-')}</span></p>
+                                <p><strong>المبلغ:</strong> <span style="color:var(--red-danger);">${num(Object.prototype.hasOwnProperty.call(snap, 'amount') ? snap.amount : log.amount).toLocaleString()} د.ع</span></p>
                             </div>`;
         }
-    } else if (log.type === 'تسديد دين') {
-        // ... الكود القديم لتسديد الدين (لا تغيره) ...
+    } else if (type === 'تسديد دين') {
+        const allocations = asList(snap.allocations);
+        const allocationText = allocations.length
+            ? allocations.map(item => `${asText(item?.invoiceId)}: ${num(item?.amount).toLocaleString()} د.ع`).join(' ، ')
+            : '-';
         contentHTML += `<div style="background:rgba(74, 144, 226, 0.1); padding:15px; border-radius:8px; border:1px solid #4a90e2;">
-                            <p><strong>اسم الزبون:</strong> <span style="color:var(--text-white);">${snap.debtName || '-'}</span></p>
-                            <p><strong>المبلغ المسدد الآن:</strong> <span style="color:var(--green-success); font-weight:bold;">${(snap.amountPaid || log.amount).toLocaleString()} د.ع</span></p>
+                            <p><strong>اسم الزبون:</strong> <span style="color:var(--text-white);">${window.escapeHTML(snap.debtName || '-')}</span></p>
+                            <p><strong>المبلغ المسدد الآن:</strong> <span style="color:var(--green-success); font-weight:bold;">${num(Object.prototype.hasOwnProperty.call(snap, 'amountPaid') ? snap.amountPaid : log.amount).toLocaleString()} د.ع</span></p>
+                            <p><strong>توزيع الدفعة:</strong> <span style="color:var(--text-gray);">${window.escapeHTML(allocationText)}</span></p>
                         </div>`;
-    } else if (log.type.includes('VIP')) {
-        // --- التدخل الجراحي: عرض أنيق لحركات الاشتراكات ---
-        let badgeColor = log.type.includes('إلغاء') ? 'var(--red-danger)' : 'var(--gold)';
+    } else if (type.includes('VIP')) {
+        const subscription = asRecord(snap.sub || snap);
+        const badgeColor = type.includes('إلغاء') ? 'var(--red-danger)' : 'var(--gold)';
+        const customerName = snap.customerName || subscription.customerName || customer.name || '-';
+        const packageName = snap.pkgName || snap.packageName || subscription.packageName || '-';
         contentHTML += `<div style="background:rgba(212, 175, 55, 0.05); padding:15px; border-radius:8px; border:1px solid ${badgeColor};">
-                            <p><strong>اسم المشترك:</strong> <span style="color:var(--text-white);">${snap.customerName || (snap.customer ? snap.customer.name : '-')}</span></p>
-                            <p><strong>الفئة / الباقة:</strong> <span style="color:var(--gold); font-weight:bold;">${snap.pkgName || snap.packageName || '-'}</span></p>
-                            <p><strong>المبلغ المرتبط بالعملية:</strong> <span style="color:${badgeColor}; font-weight:bold;">${log.amount.toLocaleString()} د.ع</span></p>
+                            <p><strong>اسم المشترك:</strong> <span style="color:var(--text-white);">${window.escapeHTML(customerName)}</span></p>
+                            <p><strong>الفئة / الباقة:</strong> <span style="color:var(--gold); font-weight:bold;">${window.escapeHTML(packageName)}</span></p>
+                            <p><strong>المبلغ المرتبط بالعملية:</strong> <span style="color:${badgeColor}; font-weight:bold;">${num(log.amount).toLocaleString()} د.ع</span></p>
                             <hr style="border:1px dashed #333; margin:10px 0;">
-                            <p><strong>التفاصيل:</strong> <span style="color:var(--text-gray); font-size:13px;">${log.details}</span></p>
+                            <p><strong>التفاصيل:</strong> <span style="color:var(--text-gray); font-size:13px;">${details}</span></p>
                         </div>`;
     } else {
-        // حالة افتراضية للعمليات الأخرى (مثل المحفظة)
         contentHTML += `<div style="background:#111; padding:15px; border-radius:8px; border:1px solid #444;">
-                            <p><strong>التفاصيل:</strong> <span style="color:var(--text-gray);">${log.details}</span></p>
-                            <p><strong>القيمة المرتبطة:</strong> <span style="color:var(--gold);">${log.amount.toLocaleString()} د.ع</span></p>
+                            <p><strong>التفاصيل:</strong> <span style="color:var(--text-gray);">${details}</span></p>
+                            <p><strong>القيمة المرتبطة:</strong> <span style="color:var(--gold);">${num(log.amount).toLocaleString()} د.ع</span></p>
                         </div>`;
     }
 
@@ -2603,34 +3385,48 @@ let currentZoom = 1;
 let currentDesignerMode = 'invoice'; // 'invoice' or 'shift'
 let designCache = { invoice: null, shift: null };
 
-window.initFabricStudio = () => {
-    if (!canvasEditor) {
-        canvasEditor = new fabric.Canvas('fabric-canvas', { backgroundColor: 'transparent', preserveObjectStacking: true });
-        
-        // ميزة التكبير والتصغير لـ "الورقة"
-        const workspace = document.getElementById('workspace-container');
-        const paper = document.getElementById('paper-wrapper');
-        workspace.addEventListener('wheel', function(e) {
-            if (e.ctrlKey) {
-                e.preventDefault();
-                if (e.deltaY < 0) currentZoom += 0.1; 
-                else currentZoom -= 0.1; 
-                currentZoom = Math.max(0.4, Math.min(currentZoom, 2.5));
-                paper.style.transform = `scale(${currentZoom})`;
+let studioInitPromise = null;
+
+window.initFabricStudio = (mode = 'invoice') => {
+    if (!studioInitPromise) {
+        studioInitPromise = (async () => {
+            await window.RoyalRuntime.loadFabric();
+            window.RoyalRuntime.loadDesignerFonts().catch(() => {});
+            if (!canvasEditor) {
+                canvasEditor = new fabric.Canvas('fabric-canvas', { backgroundColor: 'transparent', preserveObjectStacking: true });
+
+                // ميزة التكبير والتصغير لـ "الورقة"
+                const workspace = document.getElementById('workspace-container');
+                const paper = document.getElementById('paper-wrapper');
+                workspace.addEventListener('wheel', function(e) {
+                    if (e.ctrlKey) {
+                        e.preventDefault();
+                        if (e.deltaY < 0) currentZoom += 0.1;
+                        else currentZoom -= 0.1;
+                        currentZoom = Math.max(0.4, Math.min(currentZoom, 2.5));
+                        paper.style.transform = `scale(${currentZoom})`;
+                    }
+                }, { passive: false }); // إجبار المتصفح على احترام المنع وعدم التكبير العشوائي
+                canvasEditor.on('selection:created', updatePropsPanel);
+                canvasEditor.on('selection:updated', updatePropsPanel);
+                canvasEditor.on('selection:cleared', () => {
+                    const panel = document.getElementById('fabric-props-panel');
+                    if(panel) { panel.style.opacity = '0.3'; panel.style.pointerEvents = 'none'; }
+                });
             }
-        }, { passive: false }); // إجبار المتصفح على احترام المنع وعدم التكبير العشوائي
-        canvasEditor.on('selection:created', updatePropsPanel);
-        canvasEditor.on('selection:updated', updatePropsPanel);
-        canvasEditor.on('selection:cleared', () => {
-            const panel = document.getElementById('fabric-props-panel');
-            if(panel) { panel.style.opacity = '0.3'; panel.style.pointerEvents = 'none'; }
+        })().catch(error => {
+            console.error('Designer initialization failed:', error);
+            studioInitPromise = null;
+            window.showAlert('تعذّر تجهيز استوديو التصميم. يرجى تحديث النظام أو إعادة المحاولة.', 'error');
         });
     }
-    // تشغيل وضع الفاتورة كافتراضي
-    window.switchDesignerTab('invoice');
+    return studioInitPromise.then(() => {
+        if (canvasEditor) window.switchDesignerTab(mode);
+    });
 };
 
 window.switchDesignerTab = (mode) => {
+    if (!canvasEditor) return window.initFabricStudio(mode);
     // 1. حماية قصوى: لا تحفظ التصميم في الكاش إذا كانت الشاشة بيضاء!
     if (canvasEditor && canvasEditor.getObjects().length > 0) {
         designCache[currentDesignerMode] = JSON.stringify(canvasEditor.toJSON());
@@ -2664,10 +3460,14 @@ window.switchDesignerTab = (mode) => {
     } catch(e) { isEmptyDesign = true; }
 
     if (loadedDesign && !isEmptyDesign) {
-        // استرجاع تصميمك فوراً وعرضه!
-        canvasEditor.loadFromJSON(loadedDesign, () => {
-            canvasEditor.renderAll();
-        });
+        try {
+            canvasEditor.loadFromJSON(loadedDesign, () => {
+                canvasEditor.renderAll();
+            });
+        } catch (error) {
+            console.error('Saved designer template failed:', error);
+            window.showAlert('تعذّر تحميل التصميم المحفوظ. يمكنك إنشاء تصميم جديد وحفظه.', 'error');
+        }
     } else {
         // بناء القوالب الافتراضية فقط إذا كان النظام جديداً تماماً
         if (mode === 'invoice') {
@@ -2738,8 +3538,15 @@ function updatePropsPanel(e) {
     const obj = e.selected[0];
     if(!obj) return;
 
-    document.getElementById('fab-fill').value = obj.fill || '#000000';
-    document.getElementById('fab-stroke').value = obj.stroke || '#000000';
+    const colorValue = value => {
+        const color = String(value || '#000000');
+        if (/^#[0-9a-f]{3}$/i.test(color)) {
+            return '#' + color.slice(1).split('').map(char => char + char).join('');
+        }
+        return /^#[0-9a-f]{6}$/i.test(color) ? color : '#000000';
+    };
+    document.getElementById('fab-fill').value = colorValue(obj.fill);
+    document.getElementById('fab-stroke').value = colorValue(obj.stroke);
     document.getElementById('fab-strokeWidth').value = obj.strokeWidth || 0;
 
     const textProps = document.getElementById('fab-text-props');
@@ -2926,393 +3733,440 @@ window.openShiftReportModal = () => {
     document.getElementById('modal-shift-report').style.display = 'flex';
 };
 
-window.printShiftReport = () => {
+const AUTO_PRINT_KEY = 'royal_auto_print_v1';
+
+function delayForPrint(ms) {
+    return new Promise(resolve => window.setTimeout(resolve, ms));
+}
+
+function autoPrintEnabled() {
+    const toggle = document.getElementById('auto-print');
+    return toggle ? !!toggle.checked : localStorage.getItem(AUTO_PRINT_KEY) !== '0';
+}
+
+window.setAutoPrintPreference = (enabled) => {
+    try { localStorage.setItem(AUTO_PRINT_KEY, enabled ? '1' : '0'); } catch (_) {}
+};
+
+async function prepareDesignerFontsForPrint() {
+    if (!window.RoyalRuntime || typeof window.RoyalRuntime.loadDesignerFonts !== 'function') return;
+    await Promise.race([
+        window.RoyalRuntime.loadDesignerFonts().catch(() => {}),
+        delayForPrint(1800)
+    ]);
+}
+
+async function ensureCanvasFontsLoaded(canvas) {
+    if (!document.fonts || typeof document.fonts.load !== 'function') return;
+    const requests = [];
+    canvas.getObjects().forEach(obj => {
+        if (obj.type !== 'i-text' && obj.type !== 'text') return;
+        const family = String(obj.fontFamily || 'Cairo').replace(/["']/g, '');
+        const style = obj.fontStyle || 'normal';
+        const weight = obj.fontWeight || 'normal';
+        const size = obj.fontSize || 16;
+        requests.push(document.fonts.load(`${style} ${weight} ${size}px "${family}"`, obj.text).catch(() => {}));
+    });
+    requests.push(document.fonts.ready.catch(() => {}));
+    await Promise.race([Promise.all(requests), delayForPrint(2500)]);
+}
+
+function printReadinessScript() {
+    return `<script>
+        window.__royalPrintReady = (async function() {
+            const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+            const fontReady = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
+            await Promise.race([fontReady.catch(() => {}), wait(2500)]);
+            await Promise.all(Array.from(document.images || []).map(image => {
+                if (image.complete) return Promise.resolve();
+                if (typeof image.decode === 'function') return image.decode().catch(() => {});
+                return new Promise(resolve => {
+                    image.addEventListener('load', resolve, { once: true });
+                    image.addEventListener('error', resolve, { once: true });
+                    setTimeout(resolve, 1500);
+                });
+            }));
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const wrapper = document.getElementById('smart-table-wrapper');
+            const table = document.getElementById('smart-table');
+            if (wrapper && table) {
+                table.style.transform = '';
+                const availableH = wrapper.clientHeight;
+                const tableH = table.offsetHeight;
+                if (availableH > 0 && tableH > availableH) {
+                    table.style.transform = 'scale(' + (availableH / tableH) + ')';
+                }
+            }
+            return true;
+        })();
+    </script>`;
+}
+
+let printFontCSSPromise = null;
+
+function loadPrintFontCSS() {
+    if (printFontCSSPromise) return printFontCSSPromise;
+    printFontCSSPromise = (async () => {
+        const fonts = [
+            { file: 'cairo-arabic.woff2', range: 'U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC' },
+            { file: 'cairo-latin.woff2', range: 'U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD' }
+        ];
+        const blocks = [];
+        for (const font of fonts) {
+            let dataUrl;
+            if (typeof require !== 'undefined') {
+                const fs = require('fs');
+                const path = require('path');
+                dataUrl = 'data:font/woff2;base64,' + fs.readFileSync(path.join(__dirname, 'vendor', 'fonts', font.file)).toString('base64');
+            } else {
+                const response = await fetch(`vendor/fonts/${font.file}`);
+                if (!response.ok) throw new Error(`تعذّر تحميل خط الطباعة (${response.status})`);
+                const blob = await response.blob();
+                dataUrl = await new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(reader.result);
+                    reader.onerror = () => reject(reader.error);
+                    reader.readAsDataURL(blob);
+                });
+            }
+            blocks.push(`@font-face { font-family: 'Cairo'; font-style: normal; font-weight: 400 900; font-display: block; src: url('${dataUrl}') format('woff2'); unicode-range: ${font.range}; }`);
+        }
+        return blocks.join('\n');
+    })().catch(error => {
+        printFontCSSPromise = null;
+        console.warn('تعذّر تضمين خط الطباعة:', error);
+        return '';
+    });
+    return printFontCSSPromise;
+}
+
+async function withPrintFonts(htmlContent) {
+    const css = await loadPrintFontCSS();
+    if (!css) return htmlContent;
+    const style = `<style>${css}</style>`;
+    if (/<\/head>/i.test(htmlContent)) return htmlContent.replace(/<\/head>/i, `${style}</head>`);
+    return htmlContent.replace(/<html[^>]*>/i, match => `${match}<head>${style}</head>`);
+}
+
+async function dispatchSilentPrint(htmlContent) {
+    const printableHTML = await withPrintFonts(htmlContent);
+    if (typeof require !== 'undefined') {
+        const { ipcRenderer } = require('electron');
+        const result = await ipcRenderer.invoke('print-silent', printableHTML);
+        if (!result || result.success === false) {
+            throw new Error(result && result.reason ? result.reason : 'تعذّر إرسال الطباعة إلى الطابعة');
+        }
+        return true;
+    }
+    return printViaBrowser(printableHTML);
+}
+
+window.printShiftReport = async () => {
     const cashierName = document.getElementById('shift-cashier-name').value || 'كاشير';
     const startTimeStr = document.getElementById('shift-start-time').value;
     const endTimeStr = document.getElementById('shift-end-time').value;
 
-    if(!startTimeStr || !endTimeStr) return window.showAlert('يرجى تحديد وقت استلام وتسليم الشفت', 'warning');
+    if (!startTimeStr || !endTimeStr) return window.showAlert('يرجى تحديد وقت استلام وتسليم الشفت', 'warning');
 
-    // جلب تصميم الشفت من السحابة
-    let savedDesign = localData.settings?.shiftTemplate || localStorage.getItem('royal_shift_template');
+    const savedDesign = localData.settings?.shiftTemplate || localStorage.getItem('royal_shift_template');
     if (!savedDesign) return window.showAlert('يرجى تصميم تقرير الشفت من الاستوديو في لوحة الآدمن أولاً!', 'error');
 
-    let tCash = 0, tElec = 0, tExp = 0;
-    let todayDate = getRealTime().date;
-    
-    // دالة هندسية لمقارنة الأوقات بنظام 24 ساعة
-    const isTimeInRange = (timestamp) => {
-        let dateObj = new Date(timestamp);
-        let hour = String(dateObj.getHours()).padStart(2, '0');
-        let min = String(dateObj.getMinutes()).padStart(2, '0');
-        let timeFormatted = `${hour}:${min}`;
-        return timeFormatted >= startTimeStr && timeFormatted <= endTimeStr;
-    };
+    let printCanvas;
+    try {
+        await window.RoyalRuntime.loadFabric();
+        await prepareDesignerFontsForPrint();
 
-    // 1. حساب فواتير الشفت الحالي
-    (localData.invoices || []).forEach(inv => {
-        if(inv.date === todayDate && isTimeInRange(inv.timestamp)) {
-            if (inv.type === 'active' && inv.customer && inv.customer.paid > 0) tCash += inv.customer.paid;
-            else if (inv.type === 'cash') tCash += inv.total;
-            else if (inv.type === 'electronic') tElec += inv.total;
-            else if (inv.type === 'archived' && inv.customer) tCash += (inv.customer.paid || 0); 
-        }
-    });
-    
-    // 2. حساب المصروفات
-    (localData.expenses || []).forEach(exp => {
-        if(exp.date === todayDate && isTimeInRange(exp.timestamp)) {
-            tExp += exp.amount;
-        }
-    });
+        const todayDate = getRealTime().date;
+        const isTimeInRange = (timestamp) => {
+            const dateObj = new Date(timestamp);
+            const hour = String(dateObj.getHours()).padStart(2, '0');
+            const min = String(dateObj.getMinutes()).padStart(2, '0');
+            const timeFormatted = `${hour}:${min}`;
+            return timeFormatted >= startTimeStr && timeFormatted <= endTimeStr;
+        };
 
-    // 3. حساب الدفعات المستقلة والاشتراكات
-    (localData.payments || []).forEach(pay => {
-        if(pay.date === todayDate && isTimeInRange(pay.timestamp)) {
-            if (pay.type === 'دفع إلكتروني (متبقي طلب)') tElec += pay.amount;
-            else if (pay.type === 'إلغاء اشتراك VIP') tCash -= pay.amount;
-            else if (pay.type !== 'دفع مختلط (VIP + كاش)') tCash += pay.amount; 
-        }
-    });
+        let tCash = 0, tElec = 0, tExp = 0;
+        (localData.invoices || []).forEach(inv => {
+            if (inv.date !== todayDate || !isTimeInRange(inv.timestamp)) return;
+            if (inv.type === 'active' && inv.customer && inv.customer.paid > 0) tCash += num(inv.customer.paid);
+            else if (inv.type === 'cash') tCash += num(inv.total);
+            else if (inv.type === 'electronic') tElec += num(inv.total);
+            else if (inv.type === 'archived' && inv.customer) tCash += num(inv.customer.paid);
+        });
 
-    let netCash = tCash - tExp; // الصافي الواجب تسليمه للإدارة
+        (localData.expenses || []).forEach(exp => {
+            if (exp.date === todayDate && isTimeInRange(exp.timestamp)) tExp += num(exp.amount);
+        });
 
-    // تجهيز الطباعة الصامتة
-    let hiddenCanvas = document.createElement('canvas');
-    hiddenCanvas.id = 'hidden-shift-canvas';
-    let printCanvas = new fabric.StaticCanvas(hiddenCanvas, { width: 559, height: 793 });
+        (localData.payments || []).forEach(pay => {
+            if (pay.date !== todayDate || !isTimeInRange(pay.timestamp)) return;
+            if (pay.type === 'دفع إلكتروني (متبقي طلب)') tElec += num(pay.amount);
+            else if (pay.type === 'إلغاء اشتراك VIP') tCash -= num(pay.amount);
+            else tCash += num(pay.amount);
+        });
 
-    printCanvas.loadFromJSON(savedDesign, function() {
-        // 1. استبدال النصوص والمتغيرات
+        const hiddenCanvas = document.createElement('canvas');
+        hiddenCanvas.id = 'hidden-shift-canvas';
+        printCanvas = new fabric.StaticCanvas(hiddenCanvas, { width: 559, height: 793 });
+        await new Promise(resolve => printCanvas.loadFromJSON(savedDesign, resolve));
+
         printCanvas.getObjects().forEach(obj => {
             obj.set({ objectCaching: false });
-            if (obj.type === 'i-text' || obj.type === 'text') {
-                let oldText = obj.text;
-                let newText = obj.text
-                    .replace('[اسم_الكاشير]', cashierName)
-                    .replace('[بداية_الشفت]', startTimeStr)
-                    .replace('[نهاية_الشفت]', endTimeStr)
-                    .replace('[اليوم]', todayDate)
-                    .replace('[كاش_المبيعات]', tCash.toLocaleString() + ' د.ع')
-                    .replace('[الكتروني]', tElec.toLocaleString() + ' د.ع')
-                    .replace('[المصروفات]', tExp.toLocaleString() + ' د.ع')
-                    .replace('[صافي_الصندوق]', netCash.toLocaleString() + ' د.ع');
+            if (obj.type !== 'i-text' && obj.type !== 'text') return;
+            const oldText = obj.text;
+            const newText = oldText
+                .replace('[اسم_الكاشير]', cashierName)
+                .replace('[بداية_الشفت]', startTimeStr)
+                .replace('[نهاية_الشفت]', endTimeStr)
+                .replace('[اليوم]', todayDate)
+                .replace('[كاش_المبيعات]', tCash.toLocaleString() + ' د.ع')
+                .replace('[الكتروني]', tElec.toLocaleString() + ' د.ع')
+                .replace('[المصروفات]', tExp.toLocaleString() + ' د.ع')
+                .replace('[صافي_الصندوق]', (tCash - tExp).toLocaleString() + ' د.ع');
 
-                if (newText.trim() === '') {
-                     printCanvas.remove(obj);
-                } else if (oldText !== newText) {
-                     if (obj.textAlign === 'right' && obj.originX !== 'right') {
-                         let rightEdge = obj.left + (obj.width * obj.scaleX / 2);
-                         obj.set({ originX: 'right', left: rightEdge });
-                     } else if (obj.textAlign === 'left' && obj.originX !== 'left') {
-                         let leftEdge = obj.left - (obj.width * obj.scaleX / 2);
-                         obj.set({ originX: 'left', left: leftEdge });
-                     }
-                     obj.set('text', newText);
+            if (newText.trim() === '') {
+                printCanvas.remove(obj);
+            } else if (oldText !== newText) {
+                if (obj.textAlign === 'right' && obj.originX !== 'right') {
+                    obj.set({ originX: 'right', left: obj.left + (obj.width * obj.scaleX / 2) });
+                } else if (obj.textAlign === 'left' && obj.originX !== 'left') {
+                    obj.set({ originX: 'left', left: obj.left - (obj.width * obj.scaleX / 2) });
                 }
+                obj.set('text', newText);
             }
         });
 
-        // =========================================================
-        // 🚀 السحر الحقيقي: إجبار المتصفح على تحميل الخطوط لتقرير الشفت
-        // =========================================================
-        document.fonts.ready.then(() => {
-            
-            // إعادة حساب الأبعاد بعد التأكد من تحميل الخطوط
-            printCanvas.getObjects().forEach(obj => {
-                if (obj.type === 'i-text' || obj.type === 'text') {
-                    obj.initDimensions();
-                    obj.setCoords();
-                }
-            });
-
-            printCanvas.renderAll();
-            let backgroundImg = printCanvas.toDataURL({ format: 'png', multiplier: 4 });
-
-            const finalHTML = `
-            <!DOCTYPE html>
-            <html lang="ar" dir="rtl">
-            <head>
-                <meta charset="UTF-8">
-                <style>
-                    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;700;900&family=Tajawal:wght@400;700;900&family=Alexandria:wght@400;700;900&family=Aref+Ruqaa:wght@400;700&family=Amiri:wght@400;700&family=Almarai:wght@400;700;800&family=Changa:wght@400;700&family=El+Messiri:wght@400;700&family=Lalezar&family=Lateef&family=Mada:wght@400;700&family=Markazi+Text:wght@400;600;700&family=Rakkas&family=Reem+Kufi:wght@400;700&family=Lemonada:wght@400;700&family=Kufam:wght@400;700&display=swap');
-                    @page { size: A5; margin: 0; }
-                    body { margin: 0; padding: 0; width: 148mm; height: 210mm; position: relative; overflow: hidden; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-                    .designer-bg { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: -1; }
-                </style>
-            </head>
-            <body>
-                <div class="designer-bg" style="display: flex; justify-content: center; align-items: center;">
-                    <img src="${backgroundImg}" style="width: 94%; height: 94%; object-fit: contain;">
-                </div>
-            </body>
-            </html>`;
-
-            if (typeof require !== 'undefined') {
-                const { ipcRenderer } = require('electron');
-                ipcRenderer.send('print-silent', finalHTML);
-            } else {
-                printViaBrowser(finalHTML);
+        await ensureCanvasFontsLoaded(printCanvas);
+        printCanvas.getObjects().forEach(obj => {
+            if (obj.type === 'i-text' || obj.type === 'text') {
+                obj.initDimensions();
+                obj.setCoords();
             }
-        }); // نهاية الانتظار للخطوط
-    });
-    
-    document.getElementById('modal-shift-report').style.display = 'none';
-    window.showAlert('جاري تجهيز وطباعة تقرير الشفت...', 'success');
+        });
+        printCanvas.renderAll();
+        const backgroundImg = printCanvas.toDataURL({ format: 'png', multiplier: 4 });
+
+        const finalHTML = `<!DOCTYPE html>
+        <html lang="ar" dir="rtl">
+        <head>
+            <meta charset="UTF-8">
+            <style>
+                @page { size: A5; margin: 0; }
+                body { margin: 0; padding: 0; width: 148mm; height: 210mm; position: relative; overflow: hidden; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+                .designer-bg { position: absolute; inset: 0; display: flex; justify-content: center; align-items: center; z-index: -1; }
+            </style>
+        </head>
+        <body>
+            <div class="designer-bg"><img src="${backgroundImg}" style="width:94%;height:94%;object-fit:contain;"></div>
+            ${printReadinessScript()}
+        </body>
+        </html>`;
+
+        document.getElementById('modal-shift-report').style.display = 'none';
+        window.showAlert('جاري تجهيز وطباعة تقرير الشفت...', 'warning');
+        await dispatchSilentPrint(finalHTML);
+        window.showAlert('تم إرسال تقرير الشفت إلى الطباعة.', 'success');
+    } catch (error) {
+        console.error('Shift report printing failed:', error);
+        window.showAlert('تعذّر طباعة تقرير الشفت. يرجى التحقق من الطابعة وإعادة المحاولة.', 'error');
+    } finally {
+        if (printCanvas) printCanvas.dispose();
+    }
 };
 
 // =========================================================
 // --- الطباعة داخل المتصفح (PWA/آيفون) عبر إطار مطابق لمقاس A5 ---
 // =========================================================
 function printViaBrowser(htmlContent) {
-    let frame;
-    try {
-        frame = document.createElement('iframe');
-        frame.setAttribute('aria-hidden', 'true');
-        // 559×793 هو مقاس A5 بدقة 96dpi، وهو نفس مقاس قماش التصميم
-        frame.style.cssText = 'position:absolute;top:-9999px;left:-9999px;width:559px;height:793px;border:0;';
-        document.body.appendChild(frame);
-
-        const doc = frame.contentWindow.document;
-        doc.open();
-        doc.write(htmlContent);
-        doc.close();
-
+    return new Promise((resolve, reject) => {
+        let frame;
         let dispatched = false;
-        const dispatch = () => {
-            if (dispatched) return;
-            dispatched = true;
-            setTimeout(() => {
+        const cleanup = () => {
+            if (frame && frame.parentNode) frame.parentNode.removeChild(frame);
+        };
+        try {
+            frame = document.createElement('iframe');
+            frame.setAttribute('aria-hidden', 'true');
+            frame.style.cssText = 'position:absolute;top:-9999px;left:-9999px;width:559px;height:793px;border:0;';
+            document.body.appendChild(frame);
+
+            const doc = frame.contentWindow.document;
+            doc.open();
+            doc.write(htmlContent);
+            doc.close();
+
+            const dispatch = async () => {
+                if (dispatched) return;
+                dispatched = true;
                 try {
+                    const ready = frame.contentWindow.__royalPrintReady;
+                    if (ready && typeof ready.then === 'function') {
+                        await Promise.race([ready, delayForPrint(6000)]);
+                    }
                     frame.contentWindow.focus();
                     frame.contentWindow.print();
-                } catch (err) {
+                    resolve(true);
+                } catch (error) {
                     window.showAlert('تعذّر إرسال الطباعة لهذا المتصفح!', 'error');
+                    reject(error);
+                } finally {
+                    window.setTimeout(cleanup, 2500);
                 }
-                setTimeout(() => { if (frame.parentNode) frame.parentNode.removeChild(frame); }, 2500);
-            }, 350);
-        };
+            };
 
-        // انتظر تحميل خطوط التصميم داخل الإطار، مع سقف زمني آمن يمنع التعليق
-        if (doc.fonts && doc.fonts.ready && typeof doc.fonts.ready.then === 'function') {
-            doc.fonts.ready.then(dispatch).catch(dispatch);
+            window.setTimeout(dispatch, 100);
+        } catch (error) {
+            cleanup();
+            window.showAlert('متصفحك لا يسمح بفتح نافذة الطباعة!', 'error');
+            reject(error);
         }
-        setTimeout(dispatch, 2500);
-    } catch (err) {
-        if (frame && frame.parentNode) frame.parentNode.removeChild(frame);
-        window.showAlert('متصفحك لا يسمح بفتح نافذة الطباعة!', 'error');
-    }
+    });
 }
 
 // =========================================================
 // --- محرك الطباعة الذكي (يدمج التصميم مع البيانات الحية) ---
 // =========================================================
-window.printInvoice = (invoice) => {
-    
-    // 1. جلب التصميم المحفوظ
-    let savedDesign = localData.settings?.invoiceTemplate || localStorage.getItem('royal_fabric_template');
+window.printInvoice = async (invoice) => {
+    if (!invoice) return window.showAlert('لا توجد فاتورة متاحة للطباعة.', 'error');
+
+    const savedDesign = localData.settings?.invoiceTemplate || localStorage.getItem('royal_fabric_template');
     if (!savedDesign) return window.showAlert('يرجى تصميم فاتورة أولاً من لوحة الآدمن!', 'error');
 
-    // 2. إنشاء قماش مخفي (Off-screen Canvas) لمعالجة التصميم
-    let hiddenCanvas = document.createElement('canvas');
-    hiddenCanvas.id = 'hidden-print-canvas';
-    let printCanvas = new fabric.StaticCanvas(hiddenCanvas, { width: 559, height: 793 });
+    let printCanvas;
+    try {
+        await window.RoyalRuntime.loadFabric();
+        await prepareDesignerFontsForPrint();
 
-    printCanvas.loadFromJSON(savedDesign, function() {
-        
-        let tableAnchorY = 300; 
-        let tableBottomY = 550; 
+        let tableAnchorY = 300;
+        let tableBottomY = 550;
+        const custName = invoice.customer ? invoice.customer.name : 'عميل نقدي';
+        const custPhone = invoice.customer && invoice.customer.phone ? invoice.customer.phone : '---';
+        const pickupStr = invoice.customer && invoice.customer.pickupDate
+            ? `${invoice.customer.pickupDate} ${invoice.customer.pickupTime || ''}`
+            : 'غير محدد';
+        const notesStr = invoice.notes ? invoice.notes : '';
+        const dailyNum = invoice.dailyNumber ? invoice.dailyNumber.toString().padStart(4, '0') : String(invoice.id || '').slice(-4);
+        const formattedTime = new Date(invoice.timestamp).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+        const totalStr = money(invoice.total) + ' د.ع';
+        const deposit = money(invoice.customer ? invoice.customer.paid : 0) + ' د.ع';
+        const remaining = money(invoice.customer ? invoice.customer.remaining : invoice.total) + ' د.ع';
+        const discountVal = num(invoice.discount);
+        const discountStr = discountVal > 0 ? `الخصم: ${discountVal.toLocaleString()} د.ع` : '';
 
-        // 1. تجهيز المتغيرات ودمج عملة (د.ع) برمجياً
-        let custName = invoice.customer ? invoice.customer.name : 'عميل نقدي';
-        let custPhone = invoice.customer && invoice.customer.phone ? invoice.customer.phone : '---';
-        let pickupStr = (invoice.customer && invoice.customer.pickupDate) ? `${invoice.customer.pickupDate} ${invoice.customer.pickupTime || ''}` : 'غير محدد';
-        let notesStr = invoice.notes ? invoice.notes : '';
-        let dailyNum = invoice.dailyNumber ? invoice.dailyNumber.toString().padStart(4, '0') : invoice.id.slice(-4);
-        let formattedTime = new Date(invoice.timestamp).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
-        
-        let totalStr = money(invoice.total) + ' د.ع';
-        let deposit = money(invoice.customer ? invoice.customer.paid : 0) + ' د.ع';
-        let remaining = money(invoice.customer ? invoice.customer.remaining : invoice.total) + ' د.ع';
-        
-        // الذكاء التجاري لمتغير الخصم
-        let discountVal = invoice.discount || 0;
-        let discountStr = discountVal > 0 ? `الخصم: ${discountVal.toLocaleString()} د.ع` : '';
+        const hiddenCanvas = document.createElement('canvas');
+        hiddenCanvas.id = 'hidden-print-canvas';
+        printCanvas = new fabric.StaticCanvas(hiddenCanvas, { width: 559, height: 793 });
+        await new Promise(resolve => printCanvas.loadFromJSON(savedDesign, resolve));
 
-        // 2. محرك قراءة الإحداثيات واستبدال المتغيرات 
         printCanvas.getObjects().forEach(obj => {
             obj.set({ objectCaching: false });
-            if (obj.type === 'i-text' || obj.type === 'text') {
-                if (obj.text.includes('[بداية_الجدول]')) {
-                    tableAnchorY = obj.top;
-                    printCanvas.remove(obj);
-                } else if (obj.text.includes('[نهاية_الجدول]')) {
-                    tableBottomY = obj.top;
-                    printCanvas.remove(obj);
-                } else {
-                    let oldText = obj.text;
-                    let newText = obj.text
-                        .replace('[اسم_الزبون]', custName)
-                        .replace('[رقم_الهاتف]', custPhone)
-                        .replace('[رقم_الطلب]', dailyNum)
-                        .replace('[اليوم]', invoice.date)
-                        .replace('[الوقت]', formattedTime)
-                        .replace('[موعد_الاستلام]', pickupStr)
-                        .replace('[المجموع]', totalStr)
-                        .replace('[العربون]', deposit)
-                        .replace('[المتبقي]', remaining)
-                        .replace('[الملاحظات]', notesStr);
+            if (obj.type !== 'i-text' && obj.type !== 'text') return;
+            if (obj.text.includes('[بداية_الجدول]')) {
+                tableAnchorY = obj.top;
+                printCanvas.remove(obj);
+                return;
+            }
+            if (obj.text.includes('[نهاية_الجدول]')) {
+                tableBottomY = obj.top;
+                printCanvas.remove(obj);
+                return;
+            }
 
-                    if (newText.includes('[الخصم_ان_وجد]')) {
-                        if (discountVal > 0) newText = newText.replace('[الخصم_ان_وجد]', discountStr);
-                        else newText = newText.replace('[الخصم_ان_وجد]', '');
-                    }
+            const oldText = obj.text;
+            let newText = oldText
+                .replace('[اسم_الزبون]', custName)
+                .replace('[رقم_الهاتف]', custPhone)
+                .replace('[رقم_الطلب]', dailyNum)
+                .replace('[اليوم]', invoice.date)
+                .replace('[الوقت]', formattedTime)
+                .replace('[موعد_الاستلام]', pickupStr)
+                .replace('[المجموع]', totalStr)
+                .replace('[العربون]', deposit)
+                .replace('[المتبقي]', remaining)
+                .replace('[الملاحظات]', notesStr);
 
-                    if (newText.trim() === '') {
-                         printCanvas.remove(obj);
-                    } else if (oldText !== newText) {
-                         if (obj.textAlign === 'right' && obj.originX !== 'right') {
-                             let rightEdge = obj.left + (obj.width * obj.scaleX / 2);
-                             obj.set({ originX: 'right', left: rightEdge });
-                         } else if (obj.textAlign === 'left' && obj.originX !== 'left') {
-                             let leftEdge = obj.left - (obj.width * obj.scaleX / 2);
-                             obj.set({ originX: 'left', left: leftEdge });
-                         }
-                         obj.set('text', newText);
-                    }
+            if (newText.includes('[الخصم_ان_وجد]')) {
+                newText = discountVal > 0
+                    ? newText.replace('[الخصم_ان_وجد]', discountStr)
+                    : newText.replace('[الخصم_ان_وجد]', '');
+            }
+
+            if (newText.trim() === '') {
+                printCanvas.remove(obj);
+            } else if (oldText !== newText) {
+                if (obj.textAlign === 'right' && obj.originX !== 'right') {
+                    obj.set({ originX: 'right', left: obj.left + (obj.width * obj.scaleX / 2) });
+                } else if (obj.textAlign === 'left' && obj.originX !== 'left') {
+                    obj.set({ originX: 'left', left: obj.left - (obj.width * obj.scaleX / 2) });
                 }
+                obj.set('text', newText);
             }
         });
 
-        // =========================================================
-        // 🚀 السحر الحقيقي: إجبار المتصفح على تحميل الخطوط قبل التقاط الصورة 🚀
-        // =========================================================
-        document.fonts.ready.then(() => {
-            
-            // إعادة ضبط الأبعاد بدقة بعد التأكد من تحميل خط "كايرو"
-            printCanvas.getObjects().forEach(obj => {
-                if (obj.type === 'i-text' || obj.type === 'text') {
-                    obj.initDimensions();
-                    obj.setCoords();
-                }
-            });
+        await ensureCanvasFontsLoaded(printCanvas);
+        printCanvas.getObjects().forEach(obj => {
+            if (obj.type === 'i-text' || obj.type === 'text') {
+                obj.initDimensions();
+                obj.setCoords();
+            }
+        });
 
-            // حساب المساحة المتاحة للجدول
-            let availableHeight = tableBottomY - tableAnchorY;
-            if(availableHeight < 50) availableHeight = 250; 
-
-            printCanvas.renderAll();
-            
-            // التقاط الصورة الآن بأمان تام والخطوط محملة 100%
-            let backgroundImg = printCanvas.toDataURL({ format: 'png', multiplier: 4 });
-        // 3. بناء صفوف الجدول (الجدول المثالي كما هو بدون تغيير)
-        let itemsRows = asList(invoice.items).map((item, index) => `
+        const availableHeight = Math.max(50, tableBottomY - tableAnchorY);
+        printCanvas.renderAll();
+        const backgroundImg = printCanvas.toDataURL({ format: 'png', multiplier: 4 });
+        const itemsRows = asList(invoice.items).map((item, index) => `
             <tr>
                 <td>${String(index + 1).padStart(2, '0')}</td>
-                <td style="text-align: right; padding-right: 15px;">${item.name}</td>
-                <td>${item.serviceName}</td>
+                <td style="text-align:right;padding-right:15px;">${window.escapeHTML(item.name)}</td>
+                <td>${window.escapeHTML(item.serviceName)}</td>
                 <td>${money(item.price)}</td>
-                <td style="font-weight:bold;">${item.qty}</td>
-                <td style="font-weight: 700;">${money(item.price * item.qty)}</td>
-            </tr>
-        `).join('');
+                <td style="font-weight:bold;">${num(item.qty)}</td>
+                <td style="font-weight:700;">${money(num(item.price) * num(item.qty))}</td>
+            </tr>`).join('');
 
-        // 4. دمج التصميم (HTML) مع استدعاء شامل لجميع الخطوط
-        const finalHTML = `
-        <!DOCTYPE html>
+        const finalHTML = `<!DOCTYPE html>
         <html lang="ar" dir="rtl">
         <head>
             <meta charset="UTF-8">
             <style>
-                /* حقن جميع الخطوط لضمان عدم تخريب التصميم عند الطباعة */
-                @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;700;900&family=Tajawal:wght@400;700;900&family=Alexandria:wght@400;700;900&family=Aref+Ruqaa:wght@400;700&family=Amiri:wght@400;700&family=Almarai:wght@400;700;800&family=Changa:wght@400;700&family=El+Messiri:wght@400;700&family=Lalezar&family=Lateef&family=Mada:wght@400;700&family=Markazi+Text:wght@400;600;700&family=Rakkas&family=Reem+Kufi:wght@400;700&family=Lemonada:wght@400;700&family=Kufam:wght@400;700&display=swap');
-                
                 @page { size: A5; margin: 0; }
                 body { margin: 0; padding: 0; width: 148mm; height: 210mm; position: relative; overflow: hidden; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-                .designer-bg { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: -1; }
-                
-                #smart-table-wrapper { 
-                    position: absolute; 
-                    left: 10mm; 
-                    right: 10mm; 
-                    top: ${tableAnchorY}px; 
-                    height: ${availableHeight}px; 
-                    z-index: 10; 
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    justify-content: flex-start; /* التعديل الحاسم: الجدول يبدأ دائماً من الأعلى ولا ينزل للأسفل أبداً! */
-                }
-
-                #smart-table {
-                    width: 100%;
-                    border-collapse: separate;
-                    border-spacing: 3px 6px; 
-                    font-family: 'Markazi Text', serif;
-                    font-size: 17px;
-                    color: #000;
-                    transform-origin: top center; /* الانكماش يكون من الأعلى للأسفل */
-                }
-                #smart-table th, #smart-table td {
-                    border: 1px solid #000; 
-                    border-radius: 8px; 
-                    padding: 5px 4px;
-                    text-align: center;
-                }
+                .designer-bg { position: absolute; inset: 0; display: flex; justify-content: center; align-items: center; z-index: -1; }
+                #smart-table-wrapper { position: absolute; left: 10mm; right: 10mm; top: ${tableAnchorY}px; height: ${availableHeight}px; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; }
+                #smart-table { width: 100%; border-collapse: separate; border-spacing: 3px 6px; font-family: 'Cairo', Tahoma, serif; font-size: 17px; color: #000; transform-origin: top center; }
+                #smart-table th, #smart-table td { border: 1px solid #000; border-radius: 8px; padding: 5px 4px; text-align: center; }
                 #smart-table th { background-color: #a0a0a0; font-weight: 700; font-size: 18px; }
                 #smart-table td { background-color: #f4f4f4; }
             </style>
         </head>
         <body>
-                <div class="designer-bg" style="display: flex; justify-content: center; align-items: center;">
-                    <img src="${backgroundImg}" style="width: 94%; height: 94%; object-fit: contain;">
-                </div>
-            
+            <div class="designer-bg"><img src="${backgroundImg}" style="width:94%;height:94%;object-fit:contain;"></div>
             <div id="smart-table-wrapper">
                 <table id="smart-table">
-                    <thead>
-                        <tr>
-                            <th style="width: 5%;">ت</th>
-                            <th style="width: 30%; text-align: right; padding-right: 15px;">اسم القطعة</th>
-                            <th style="width: 22%;">نوع الخدمة</th>
-                            <th style="width: 13%;">السعر</th>
-                            <th style="width: 10%;">العدد</th>
-                            <th style="width: 20%;">المجموع</th>
-                        </tr>
-                    </thead>
+                    <thead><tr>
+                        <th style="width:5%;">ت</th>
+                        <th style="width:30%;text-align:right;padding-right:15px;">اسم القطعة</th>
+                        <th style="width:22%;">نوع الخدمة</th>
+                        <th style="width:13%;">السعر</th>
+                        <th style="width:10%;">العدد</th>
+                        <th style="width:20%;">المجموع</th>
+                    </tr></thead>
                     <tbody>${itemsRows}</tbody>
                 </table>
             </div>
-
-            <script>
-                // تأخير بسيط لضمان تحميل الخطوط قبل قياس أبعاد الجدول
-                setTimeout(function() {
-                    var wrapper = document.getElementById('smart-table-wrapper');
-                    var table = document.getElementById('smart-table');
-                    
-                    var availableH = wrapper.clientHeight;
-                    var tableH = table.offsetHeight;
-                    
-                    if (tableH > availableH) {
-                        var scaleRatio = availableH / tableH;
-                        table.style.transform = 'scale(' + scaleRatio + ')';
-                    }
-                }, 150);
-            </script>
+            ${printReadinessScript()}
         </body>
-        </html>
-        `;
+        </html>`;
 
-            // 6. الإرسال للطابعة: صامتة داخل Electron، وإطار مطابق لـ A5 على المتصفح
-            if (typeof require !== 'undefined') {
-                const { ipcRenderer } = require('electron');
-                ipcRenderer.send('print-silent', finalHTML);
-            } else {
-                printViaBrowser(finalHTML);
-            }
-        }); // نهاية انتظار الخطوط
-
-    });
+        await dispatchSilentPrint(finalHTML);
+        return true;
+    } catch (error) {
+        console.error('Invoice rendering failed:', error);
+        window.showAlert('تعذّر تجهيز الفاتورة للطباعة. يرجى التحقق من الطابعة وإعادة المحاولة.', 'error');
+        throw error;
+    } finally {
+        if (printCanvas) printCanvas.dispose();
+    }
 };
 
 // ==========================================
@@ -3401,8 +4255,8 @@ window.filterCustomerNames = (val) => {
 
 window.confirmBuySub = () => {
     const pkgId = document.getElementById('sub-package-id').value;
-    const name = window.escapeHTML(document.getElementById('sub-customer-name').value.trim());
-    const phone = window.escapeHTML(document.getElementById('sub-customer-phone').value.trim());
+    const name = document.getElementById('sub-customer-name').value.trim();
+    const phone = document.getElementById('sub-customer-phone').value.trim();
     const customDate = document.getElementById('sub-date')?.value || getRealTime().date; 
 
     if(!name) return window.showAlert('يرجى إدخال اسم الزبون', 'warning');
@@ -3418,7 +4272,7 @@ window.confirmBuySub = () => {
     } else {
         actionType = 'اشتراك VIP';
         payAmount = pkg.pay;
-        subId = 'SUB-' + realT.timestamp;
+        subId = 'SUB-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7);
         sub = {
             id: subId, timestamp: realT.timestamp, date: customDate, time: realT.time,
             customerName: name, customerPhone: phone, packageId: pkg.id, packageName: pkg.name,
@@ -3429,9 +4283,9 @@ window.confirmBuySub = () => {
         logMsg = `تفعيل الفئة ${pkg.name} للزبون ${name}`;
     }
 
-    const paymentId = 'PAY-' + realT.timestamp;
+    const paymentId = 'PAY-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7);
     const newPayment = {
-        id: paymentId, timestamp: realT.timestamp, date: customDate, 
+        id: paymentId, timestamp: realT.timestamp, time: realT.time, date: customDate,
         type: actionType, amount: payAmount, details: logMsg
     };
     if(!localData.payments) localData.payments = [];
@@ -3443,7 +4297,8 @@ window.confirmBuySub = () => {
     
     window.recalculateDailySales();
     updateUI();
-    if(window.renderCashierSubs) window.renderCashierSubs(); 
+    if(window.renderCashierSubs) window.renderCashierSubs();
+    if(window.renderAdminSubs) window.renderAdminSubs();
 
     window.logAction(actionType, logMsg, payAmount, { customerName: name, pkgName: pkg.name });
     window.closeModals();
@@ -3457,36 +4312,34 @@ window.openCashierSubs = () => {
 
 window.renderCashierSubs = () => {
     const tbody = document.getElementById('cashier-subs-body');
-    if(!tbody) return;
-    tbody.innerHTML = '';
-    
-    let filterText = document.getElementById('cashier-sub-search')?.value.toLowerCase() || '';
-    // الترتيب: من الأقدم إلى الأحدث (حسب طلبك)
-    let sorted = [...(localData.subscriptions || [])].sort((a,b) => a.timestamp - b.timestamp);
-    
-    sorted.forEach((sub, index) => {
-        if(filterText && !sub.customerName.toLowerCase().includes(filterText) && !(sub.customerPhone || '').includes(filterText)) return;
-        
-        let remaining = sub.totalValue - sub.consumedAmount;
-        let actions = '';
-        
-       // 1. زر التعديل الشامل (الاسم، الرقم، الفئة)
-        actions += `<button class="top-bar-btn" style="padding:4px 8px; font-size:12px; color:#f39c12; border-color:#f39c12; margin-left:5px;" onclick="window.openEditSubModal('${sub.id}')">تعديل</button>`;
-        // 3. زر التجديد
-        actions += `<button class="top-bar-btn" style="padding:4px 8px; font-size:12px; color:var(--green-success); border-color:var(--green-success); margin-left:5px;" onclick="window.renewSub('${sub.id}')">تجديد</button>`;
-        // 4. زر الحذف
-        actions += `<button class="top-bar-btn" style="padding:4px 8px; font-size:12px; color:var(--red-danger); border-color:var(--red-danger);" onclick="window.confirmDeleteSubWarning('${sub.id}')">حذف</button>`;
-        
-        tbody.innerHTML += `<tr>
-            <td style="font-weight:900;">${index + 1}</td>
-            <td style="font-weight:bold;">${sub.customerName}</td>
-            <td>${sub.customerPhone || '-'}</td>
-            <td><span style="background:var(--dark-gray); padding:3px 6px; border-radius:4px; border:1px solid var(--gold);">${sub.packageName}</span></td>
-            <td style="color:var(--green-success); font-weight:bold;">${sub.paidAmount.toLocaleString()}</td>
+    if (!tbody) return;
+
+    const filterText = String(document.getElementById('cashier-sub-search')?.value || '').toLowerCase();
+    const sorted = [...(localData.subscriptions || [])].sort((a, b) => num(a.timestamp) - num(b.timestamp));
+    const rows = [];
+
+    sorted.forEach(sub => {
+        const customerName = String(sub.customerName || '');
+        const customerPhone = String(sub.customerPhone || '');
+        if (filterText && !customerName.toLowerCase().includes(filterText) && !customerPhone.includes(filterText)) return;
+
+        const remaining = Math.max(0, num(sub.totalValue) - num(sub.consumedAmount));
+        rows.push(`<tr>
+            <td style="font-weight:900;">${rows.length + 1}</td>
+            <td style="font-weight:bold;">${window.escapeHTML(customerName)}</td>
+            <td>${window.escapeHTML(customerPhone || '-')}</td>
+            <td><span style="background:var(--dark-gray); padding:3px 6px; border-radius:4px; border:1px solid var(--gold);">${window.escapeHTML(sub.packageName || '-')}</span></td>
+            <td style="color:var(--green-success); font-weight:bold;">${num(sub.paidAmount).toLocaleString()}</td>
             <td style="color:var(--gold); font-weight:bold; font-size:16px;">${remaining.toLocaleString()}</td>
-            <td>${actions}</td>
-        </tr>`;
+            <td style="white-space:nowrap;">
+                <button class="top-bar-btn" style="padding:4px 8px; font-size:12px; color:#f39c12; border-color:#f39c12; margin-left:5px;" onclick="window.openEditSubModal(${window.escapeJS(sub.id)})">تعديل</button>
+                <button class="top-bar-btn" style="padding:4px 8px; font-size:12px; color:var(--green-success); border-color:var(--green-success); margin-left:5px;" onclick="window.renewSub(${window.escapeJS(sub.id)})">تجديد</button>
+                <button class="top-bar-btn" style="padding:4px 8px; font-size:12px; color:var(--red-danger); border-color:var(--red-danger);" onclick="window.confirmDeleteSubWarning(${window.escapeJS(sub.id)})">حذف</button>
+            </td>
+        </tr>`);
     });
+
+    renderRows(tbody, rows.length ? rows : ['<tr><td colspan="7" style="text-align:center; color:var(--text-gray);">لا توجد اشتراكات مطابقة</td></tr>']);
 };
 
 window.openEditSubModal = (subId) => {
@@ -3532,9 +4385,9 @@ window.saveEditedSub = () => {
     if(subIndex === -1) return;
     
     let sub = localData.subscriptions[subIndex];
-    let newName = window.escapeHTML(document.getElementById('edit-sub-name').value.trim());
-    let newPhone = window.escapeHTML(document.getElementById('edit-sub-phone').value.trim());
-    let newPkgId = document.getElementById('edit-sub-package').value;
+    const newName = document.getElementById('edit-sub-name').value.trim();
+    const newPhone = document.getElementById('edit-sub-phone').value.trim();
+    const newPkgId = document.getElementById('edit-sub-package').value;
     
     if(!newName) return window.showAlert('يرجى إدخال اسم الزبون', 'warning');
 
@@ -3556,15 +4409,13 @@ window.saveEditedSub = () => {
         sub.totalValue = newPkg.value; 
         
         const realT = getRealTime();
-        paymentId = 'PAY-' + realT.timestamp;
+        paymentId = 'PAY-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7);
         newPayment = {
-            id: paymentId, timestamp: realT.timestamp, date: realT.date,
+            id: paymentId, timestamp: realT.timestamp, time: realT.time, date: realT.date,
             type: actionType, amount: diff, details: logMsg
         };
         if(!localData.payments) localData.payments = [];
         localData.payments.push(newPayment);
-        
-        localData.dailySalesCash += diff; 
     }
 
     sub.customerName = newName;
@@ -3581,6 +4432,7 @@ window.saveEditedSub = () => {
         updateUI();
     }
     window.renderCashierSubs();
+    if(window.renderAdminSubs) window.renderAdminSubs();
     document.getElementById('modal-edit-sub').style.display = 'none';
     window.showAlert('تم حفظ التعديلات بنجاح!', 'success');
     window.logAction(actionType, logMsg, diff > 0 ? diff : 0, { sub: sub });
@@ -3594,15 +4446,18 @@ window.renewSub = (subId) => {
         sub.timestamp = realT.timestamp; sub.date = realT.date; sub.time = realT.time;
         sub.consumedAmount = 0; sub.invoices = [];
         
-        const paymentId = 'PAY-' + realT.timestamp;
-        const newPayment = { id: paymentId, timestamp: realT.timestamp, date: realT.date, type: 'تجديد VIP', amount: sub.paidAmount, details: `تجديد باقة ${sub.packageName} للزبون ${sub.customerName}` };
+        const paymentId = 'PAY-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7);
+        const newPayment = { id: paymentId, timestamp: realT.timestamp, time: realT.time, date: realT.date, type: 'تجديد VIP', amount: num(sub.paidAmount), details: `تجديد باقة ${sub.packageName} للزبون ${sub.customerName}` };
         if(!localData.payments) localData.payments = []; localData.payments.push(newPayment);
         
         set(ref(database, 'royal_data/payments/' + paymentId), newPayment);
         update(ref(database, 'royal_data/subscriptions/' + subId), sub);
         
-        window.logAction('تجديد VIP', newPayment.details, sub.paidAmount, sub);
-        saveDataToCloud(); window.renderCashierSubs(); window.showAlert('تم التجديد!', 'success');
+        window.logAction('تجديد VIP', newPayment.details, num(sub.paidAmount), sub);
+        window.recalculateDailySales();
+        saveDataToCloud(); window.renderCashierSubs();
+        if(window.renderAdminSubs) window.renderAdminSubs();
+        window.showAlert('تم التجديد!', 'success');
     });
 };
 
@@ -3611,15 +4466,15 @@ window.confirmDeleteSubWarning = (subId) => {
     const sub = localData.subscriptions.find(s => s.id === subId);
     if(!sub) return;
     
-    // المعادلة المحاسبية الذهبية: رأس المال - ما تم استهلاكه
-    let refundable = sub.paidAmount - sub.consumedAmount;
-    if(refundable < 0) refundable = 0; // إذا استهلك أكثر من رأس ماله لا يرجع له شيء
+    const paidAmount = num(sub.paidAmount);
+    const consumedAmount = num(sub.consumedAmount);
+    const refundable = Math.max(0, paidAmount - consumedAmount);
+    const bonusAmount = Math.max(0, num(sub.totalValue) - paidAmount);
+    const safeCustomerName = window.escapeHTML(sub.customerName || '-');
     
-    let bonusAmount = sub.totalValue - sub.paidAmount; // البونص المجاني
-    
-    let details = `<p style="font-size:16px;">الزبون: <strong style="color:var(--text-white);">${sub.customerName}</strong></p>
-                   <p>رأس المال المدفوع: <strong style="color:var(--green-success);">${sub.paidAmount.toLocaleString()} د.ع</strong></p>
-                   <p>المبلغ المستهلك (المكوي): <strong style="color:var(--gold);">${sub.consumedAmount.toLocaleString()} د.ع</strong></p>
+    let details = `<p style="font-size:16px;">الزبون: <strong style="color:var(--text-white);">${safeCustomerName}</strong></p>
+                   <p>رأس المال المدفوع: <strong style="color:var(--green-success);">${paidAmount.toLocaleString()} د.ع</strong></p>
+                   <p>المبلغ المستهلك (المكوي): <strong style="color:var(--gold);">${consumedAmount.toLocaleString()} د.ع</strong></p>
                    <hr style="border:1px dashed #444; margin:10px 0;">`;
     
     if(refundable > 0) {
@@ -3627,7 +4482,7 @@ window.confirmDeleteSubWarning = (subId) => {
                     <p style="font-size:13px; color:var(--text-gray); text-align:right;">(المعادلة: رأس المال - المستهلك. البونص المجاني وقدره ${bonusAmount.toLocaleString()} د.ع يُلغى ولا يُعوض، وسيتم خصم الـ ${refundable.toLocaleString()} من صندوق المكوى).</p>`;
     } else {
         details += `<p style="color:var(--red-danger); font-size:18px;">المبلغ الواجب إرجاعه: <strong>0 د.ع</strong></p>
-                    <p style="font-size:13px; color:var(--text-gray); text-align:right;">(لقد استهلك الزبون ${sub.consumedAmount.toLocaleString()} د.ع، وهذا يتجاوز رأس ماله المدفوع. المتبقي لديه هو من البونص المجاني ولا يُسترد لحماية المكوى).</p>`;
+                    <p style="font-size:13px; color:var(--text-gray); text-align:right;">(لقد استهلك الزبون ${consumedAmount.toLocaleString()} د.ع، وهذا يتجاوز رأس ماله المدفوع. المتبقي لديه هو من البونص المجاني ولا يُسترد لحماية المكوى).</p>`;
     }
     
     document.getElementById('delete-sub-math-details').innerHTML = details;
@@ -3643,15 +4498,14 @@ window.executeSubDelete = () => {
     if(subIndex === -1) return;
     const sub = localData.subscriptions[subIndex];
     
-    let refundable = sub.paidAmount - sub.consumedAmount;
-    if(refundable < 0) refundable = 0;
+    const refundable = Math.max(0, num(sub.paidAmount) - num(sub.consumedAmount));
     
     const realT = getRealTime();
     let paymentId = null, newPayment = null;
     
     if(refundable > 0) {
-        paymentId = 'PAY-' + realT.timestamp;
-        newPayment = { id: paymentId, timestamp: realT.timestamp, date: realT.date, type: 'إلغاء اشتراك VIP', amount: refundable, details: `إرجاع مبلغ اشتراك ${sub.customerName}` };
+        paymentId = 'PAY-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7);
+        newPayment = { id: paymentId, timestamp: realT.timestamp, time: realT.time, date: realT.date, type: 'إلغاء اشتراك VIP', amount: refundable, details: `إرجاع مبلغ اشتراك ${sub.customerName}` };
         if(!localData.payments) localData.payments = []; 
         localData.payments.push(newPayment);
     }
@@ -3669,6 +4523,7 @@ window.executeSubDelete = () => {
     window.recalculateDailySales();
     updateUI();
     if(window.renderCashierSubs) window.renderCashierSubs();
+    if(window.renderAdminSubs) window.renderAdminSubs();
     if(isAdminActive()) window.updateAdminDashboard();
     
     document.getElementById('modal-delete-sub-warning').style.display = 'none'; 
@@ -3682,9 +4537,9 @@ window.openPickupSubscription = () => {
     
     let hasActive = false;
     (localData.subscriptions || []).forEach(sub => {
-        let remaining = sub.totalValue - sub.consumedAmount;
+        const remaining = Math.max(0, num(sub.totalValue) - num(sub.consumedAmount));
         if(remaining > 0) {
-            select.innerHTML += `<option value="${sub.id}">${sub.customerName} - المتبقي: ${remaining.toLocaleString()} د.ع</option>`;
+            select.innerHTML += `<option value="${window.escapeHTML(sub.id)}">${window.escapeHTML(sub.customerName || '-')} - المتبقي: ${remaining.toLocaleString()} د.ع</option>`;
             hasActive = true;
         }
     });
@@ -3702,11 +4557,11 @@ window.calculateSubPayment = () => {
     const inv = localData.invoices.find(i => i.id === pendingPickupId);
     if(!sub || !inv) return;
     
-    let invRemainingToPay = inv.customer ? inv.customer.remaining : inv.total;
-    let subBalance = sub.totalValue - sub.consumedAmount;
+    const invRemainingToPay = num(inv.customer ? inv.customer.remaining : inv.total);
+    const subBalance = Math.max(0, num(sub.totalValue) - num(sub.consumedAmount));
     
-    let deductAmount = Math.min(invRemainingToPay, subBalance);
-    let cashAmount = invRemainingToPay - deductAmount;
+    const deductAmount = Math.min(invRemainingToPay, subBalance);
+    const cashAmount = invRemainingToPay - deductAmount;
     
     document.getElementById('pay-sub-total').innerText = invRemainingToPay.toLocaleString();
     document.getElementById('pay-sub-balance').innerText = subBalance.toLocaleString();
@@ -3724,11 +4579,11 @@ window.confirmSubPayment = () => {
     if(!subId) return window.showAlert('اختر اسم الزبون المشترك من القائمة أولاً.', 'warning');
     if(!sub || !inv) return window.showAlert('لم أعد العثور على الطلب أو الباقة، حدّث الصفحة.', 'error');
     
-    let invRemainingToPay = inv.customer ? inv.customer.remaining : inv.total;
-    let subBalance = sub.totalValue - sub.consumedAmount;
+    const invRemainingToPay = num(inv.customer ? inv.customer.remaining : inv.total);
+    const subBalance = Math.max(0, num(sub.totalValue) - num(sub.consumedAmount));
     
-    let deductAmount = Math.min(invRemainingToPay, subBalance);
-    let cashAmount = invRemainingToPay - deductAmount;
+    const deductAmount = Math.min(invRemainingToPay, subBalance);
+    const cashAmount = invRemainingToPay - deductAmount;
     
     // التنبيه الشديد في حالة نفاذ بطاقة الزبون وحاجته لدفع كاش متبقي
     if (cashAmount > 0) {
@@ -3742,95 +4597,138 @@ window.confirmSubPayment = () => {
 };
 
 window.executeSubPaymentFinal = (subId, sub, inv, deductAmount, cashAmount) => {
-    sub.consumedAmount += deductAmount;
-    if(!sub.invoices) sub.invoices = [];
-    sub.invoices.push({ id: inv.id, date: inv.date, deducted: deductAmount, cash: cashAmount });
-    
-    inv.type = 'archived'; 
-    inv.paymentType = cashAmount > 0 ? 'mixed' : 'subscription';
-    if(inv.customer) {
-        inv.customer.remainingPaid = cashAmount; 
-        inv.customer.subDeducted = deductAmount;
-        inv.customer.remaining = 0;
-        let remainingBalText = (sub.totalValue - sub.consumedAmount).toLocaleString();
-        inv.notes = (inv.notes ? inv.notes + ' | ' : '') + `💳 دُفعت عبر فئة VIP (خُصم ${deductAmount.toLocaleString()} د.ع). المتبقي من الباقة: ${remainingBalText} د.ع.` + (cashAmount > 0 ? ` (المتبقي دُفع كاش: ${cashAmount.toLocaleString()} د.ع)` : '');
-    }
+    const invoiceIndex = (localData.invoices || []).findIndex(item => item.id === inv?.id);
+    const subIndex = (localData.subscriptions || []).findIndex(item => item.id === subId);
+    if (invoiceIndex === -1 || subIndex === -1) return window.showAlert('لم أعد العثور على الطلب أو الباقة، حدّث الصفحة.', 'error');
+
+    const invoice = localData.invoices[invoiceIndex];
+    const subscription = localData.subscriptions[subIndex];
+    if (invoice.type === 'archived') return window.showAlert('تم تسوية هذا الطلب مسبقاً.', 'warning');
+
+    const remainingToPay = num(invoice.customer?.remaining);
+    const currentBalance = Math.max(0, num(subscription.totalValue) - num(subscription.consumedAmount));
+    const currentDeduction = Math.min(remainingToPay, currentBalance);
+    const currentCash = Math.max(0, remainingToPay - currentDeduction);
+    if (currentCash > num(cashAmount) + 0.001) return window.showAlert('تغيّر رصيد الباقة، أعد فتح نافذة الدفع للتأكيد.', 'warning');
+    if (remainingToPay <= 0) return window.showAlert('لا يوجد مبلغ متبقٍ على الطلب.', 'warning');
+
+    subscription.consumedAmount = num(subscription.consumedAmount) + currentDeduction;
+    if (!Array.isArray(subscription.invoices)) subscription.invoices = [];
+    subscription.invoices.push({ id: invoice.id, date: invoice.date, deducted: currentDeduction, cash: currentCash });
+
+    invoice.type = 'archived';
+    invoice.subscriptionId = subscription.id;
+    invoice.paymentType = currentCash > 0 ? 'mixed' : 'subscription';
+    invoice.customer = invoice.customer || {};
+    invoice.customer.remainingPaid = num(invoice.customer.remainingPaid) + currentCash;
+    invoice.customer.subDeducted = num(invoice.customer.subDeducted) + currentDeduction;
+    invoice.customer.remaining = 0;
+    const remainingBalText = Math.max(0, num(subscription.totalValue) - num(subscription.consumedAmount)).toLocaleString();
+    invoice.notes = (invoice.notes ? invoice.notes + ' | ' : '') + `💳 دُفعت عبر فئة VIP (خُصم ${currentDeduction.toLocaleString()} د.ع). المتبقي من الباقة: ${remainingBalText} د.ع.` + (currentCash > 0 ? ` (المتبقي دُفع كاش: ${currentCash.toLocaleString()} د.ع)` : '');
 
     const realT = getRealTime();
     let paymentId = null, newPayment = null;
-    
-    // المبالغ التي ستضاف لمبيعات اليوم هي الـ cashAmount حصراً! الدالة recalculateDailySales ستلتقطه.
-    if(cashAmount > 0) {
-        paymentId = 'PAY-' + realT.timestamp;
+    if (currentCash > 0) {
+        paymentId = 'PAY-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7);
         newPayment = {
-            id: paymentId, timestamp: realT.timestamp, date: realT.date,
-            type: 'دفع مختلط (VIP + كاش)', amount: cashAmount, details: `متبقي فاتورة ${inv.dailyNumber||inv.id} للزبون ${sub.customerName}`
+            id: paymentId,
+            timestamp: realT.timestamp,
+            time: realT.time,
+            date: realT.date,
+            invoiceId: invoice.id,
+            type: 'دفع مختلط (VIP + كاش)',
+            amount: currentCash,
+            details: `متبقي فاتورة ${invoice.dailyNumber || invoice.id} للزبون ${subscription.customerName}`
         };
-        if(!localData.payments) localData.payments = [];
+        if (!localData.payments) localData.payments = [];
         localData.payments.push(newPayment);
     }
-    
-    update(ref(database, 'royal_data/invoices/' + inv.id), {
-        type: inv.type, paymentType: inv.paymentType, customer: inv.customer, notes: inv.notes
+
+    update(ref(database, 'royal_data/invoices/' + invoice.id), {
+        type: invoice.type,
+        subscriptionId: invoice.subscriptionId,
+        paymentType: invoice.paymentType,
+        customer: invoice.customer,
+        notes: invoice.notes
     });
-    update(ref(database, 'royal_data/subscriptions/' + subId), sub);
-    if(paymentId && newPayment) {
-        set(ref(database, 'royal_data/payments/' + paymentId), newPayment);
-    }
-    
-    window.recalculateDailySales(); 
+    update(ref(database, 'royal_data/subscriptions/' + subscription.id), {
+        consumedAmount: subscription.consumedAmount,
+        invoices: subscription.invoices
+    });
+    if (paymentId && newPayment) set(ref(database, 'royal_data/payments/' + paymentId), newPayment);
+
+    window.recalculateDailySales();
     updateUI();
-    
-    window.logAction('تسليم طلب (VIP)', `خصم ${deductAmount} من باقة ${sub.customerName}` + (cashAmount > 0 ? ` ودفع ${cashAmount} كاش` : ''), cashAmount, inv);
-    
+    if (window.renderCashierSubs) window.renderCashierSubs();
+    if (window.renderAdminSubs) window.renderAdminSubs();
+
+    window.logAction('تسليم طلب (VIP)', `خصم ${currentDeduction} من باقة ${subscription.customerName}` + (currentCash > 0 ? ` ودفع ${currentCash} كاش` : ''), currentCash, invoice);
+
     document.getElementById('modal-pay-via-sub').style.display = 'none';
+    pendingPickupId = null;
     window.openActiveOrders();
-    window.printInvoice(inv); 
+    if (autoPrintEnabled()) {
+        window.printInvoice(invoice).catch(error => console.error('تعذّر طباعة فاتورة تسليم VIP:', error));
+    }
     window.showAlert('تم الخصم من الباقة بنجاح!', 'success');
 };
 
 // شاشة إدارة الاشتراكات للآدمن
 window.renderAdminSubs = () => {
     const tbody = document.getElementById('admin-subs-body');
-    if(!tbody) return;
-    tbody.innerHTML = '';
-    
-    let sorted = [...(localData.subscriptions || [])].sort((a,b) => b.timestamp - a.timestamp);
-    
-    sorted.forEach(sub => {
-        let remaining = sub.totalValue - sub.consumedAmount;
-        tbody.innerHTML += `<tr>
-            <td>${sub.date}</td>
-            <td style="font-weight:bold;">${sub.customerName}</td>
-            <td>${sub.customerPhone || '-'}</td>
-            <td><span style="background:var(--dark-gray); padding:3px 6px; border-radius:4px; border:1px solid var(--gold);">${sub.packageName}</span></td>
-            <td style="color:var(--green-success); font-weight:bold;">${sub.paidAmount.toLocaleString()}</td>
+    if (!tbody) return;
+
+    const packageSelect = document.getElementById('admin-sub-package');
+    if (packageSelect) {
+        const previous = packageSelect.value;
+        packageSelect.innerHTML = VIP_PACKAGES.map(pkg => `<option value="${pkg.id}">${pkg.name} — ${pkg.pay.toLocaleString()} د.ع</option>`).join('');
+        packageSelect.value = VIP_PACKAGES.some(pkg => pkg.id === previous) ? previous : VIP_PACKAGES[0].id;
+    }
+
+    const sorted = [...(localData.subscriptions || [])].sort((a, b) => num(b.timestamp) - num(a.timestamp));
+    if (!sorted.length) {
+        window.RoyalRuntime.renderRows(tbody, ['<tr><td colspan="7" style="text-align:center; color:var(--text-gray);">لا توجد اشتراكات مضافة حتى الآن</td></tr>']);
+        return;
+    }
+
+    const rows = sorted.map(sub => {
+        const remaining = Math.max(0, num(sub.totalValue) - num(sub.consumedAmount));
+        return `<tr>
+            <td>${window.escapeHTML(sub.date || '-')}</td>
+            <td style="font-weight:bold;">${window.escapeHTML(sub.customerName || '-')}</td>
+            <td>${window.escapeHTML(sub.customerPhone || '-')}</td>
+            <td><span style="background:var(--dark-gray); padding:3px 6px; border-radius:4px; border:1px solid var(--gold);">${window.escapeHTML(sub.packageName || '-')}</span></td>
+            <td style="color:var(--green-success); font-weight:bold;">${num(sub.paidAmount).toLocaleString()}</td>
             <td style="color:var(--gold); font-weight:bold; font-size:16px;">${remaining.toLocaleString()}</td>
-            <td><button class="top-bar-btn" style="padding:4px 8px; font-size:12px; border-color:#4a90e2; color:#4a90e2;" onclick="window.viewAdminSubInvoices('${sub.id}')">عرض الفواتير</button></td>
+            <td><button class="top-bar-btn" style="padding:4px 8px; font-size:12px; border-color:#4a90e2; color:#4a90e2;" onclick="window.viewAdminSubInvoices(${window.escapeJS(sub.id)})">عرض الفواتير</button></td>
         </tr>`;
     });
+    window.RoyalRuntime.renderRows(tbody, rows);
+};
+
+window.openAdminAddSub = () => {
+    const packageSelect = document.getElementById('admin-sub-package');
+    const pkgId = packageSelect?.value || VIP_PACKAGES[0]?.id;
+    if (pkgId) window.openBuySubModal(pkgId);
 };
 
 window.viewAdminSubInvoices = (subId) => {
-    const sub = localData.subscriptions.find(s => s.id === subId);
-    if(!sub) return;
-    
+    const sub = (localData.subscriptions || []).find(s => s.id === subId);
+    if (!sub) return;
+
     const tbody = document.getElementById('admin-sub-invoices-body');
-    tbody.innerHTML = '';
-    
-    if(!sub.invoices || sub.invoices.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;">لا توجد فواتير مسحوبة من هذه الباقة حتى الآن</td></tr>';
-    } else {
-        sub.invoices.forEach(invData => {
-            tbody.innerHTML += `<tr>
-                <td>${invData.date}</td>
-                <td style="font-weight:bold;">${invData.id}</td>
-                <td style="color:var(--gold); font-weight:bold;">${invData.deducted.toLocaleString()}</td>
-                <td style="color:var(--green-success); font-weight:bold;">${invData.cash.toLocaleString()}</td>
-                <td><button class="top-bar-btn" style="padding:4px 8px; font-size:12px;" onclick="window.viewInvoice('${invData.id}')"><i class="fa-solid fa-eye"></i> الفاتورة</button></td>
-            </tr>`;
-        });
-    }
+    const invoices = asList(sub.invoices);
+    const rows = invoices.map(invData => {
+        const invoiceId = window.escapeHTML(invData.id || '');
+        return `<tr>
+            <td>${window.escapeHTML(invData.date || '-')}</td>
+            <td style="font-weight:bold;">${invoiceId}</td>
+            <td style="color:var(--gold); font-weight:bold;">${num(invData.deducted).toLocaleString()}</td>
+            <td style="color:var(--green-success); font-weight:bold;">${num(invData.cash).toLocaleString()}</td>
+            <td><button class="top-bar-btn" style="padding:4px 8px; font-size:12px;" onclick="window.viewInvoice(${window.escapeJS(invData.id)})"><i class="fa-solid fa-eye"></i> الفاتورة</button></td>
+        </tr>`;
+    });
+    renderRows(tbody, rows.length ? rows : ['<tr><td colspan="5" style="text-align:center;">لا توجد فواتير مسحوبة من هذه الباقة حتى الآن</td></tr>']);
     document.getElementById('modal-admin-sub-invoices').style.display = 'flex';
 };
 
@@ -3839,80 +4737,87 @@ window.onload = initializeDB;
 // دالة فتح الصرفيات للآدمن مع استخراج اسم اليوم
 window.openAdminExpensesModal = () => {
     const tbody = document.getElementById('admin-expenses-detail-body');
-    if(!tbody) return;
-    tbody.innerHTML = '';
-    
-    // ترتيب من الأحدث للأقدم
-    const sorted = (localData.expenses || []).sort((a, b) => b.timestamp - a.timestamp);
-    
-    sorted.forEach(exp => {
-        // استخراج اسم اليوم (جمعة، سبت...)
-        const dateObj = new Date(exp.timestamp || Date.now());
+    if (!tbody) return;
+
+    const monthInput = document.getElementById('admin-month-filter');
+    let selectedMonth = monthInput ? monthInput.value : '';
+    if (!selectedMonth) {
+        const now = getRealTime().obj;
+        selectedMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+        if (monthInput) monthInput.value = selectedMonth;
+    }
+    const isAllTime = selectedMonth === 'all';
+
+    const sorted = [...(localData.expenses || [])]
+        .filter(exp => {
+            if (isAllTime) return true;
+            const timestamp = num(exp.timestamp) || new Date(exp.date + 'T00:00:00').getTime();
+            const dateObj = new Date(timestamp);
+            const monthStr = `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}`;
+            return monthStr === selectedMonth;
+        })
+        .sort((a, b) => num(b.timestamp) - num(a.timestamp));
+    const rows = sorted.map(exp => {
+        const timestamp = num(exp.timestamp) || new Date(exp.date + 'T00:00:00').getTime();
+        const dateObj = new Date(timestamp);
         const dayName = new Intl.DateTimeFormat('ar-IQ', { weekday: 'long' }).format(dateObj);
-        // التدخل الجراحي: تعقيم المدخلات
-        const safeDetail = window.escapeHTML(exp.detail);
-        
-        tbody.innerHTML += `
-            <tr>
-                <td>${exp.date}</td>
+        return `<tr>
+                <td>${window.escapeHTML(exp.date || '-')}</td>
                 <td style="color:var(--gold); font-weight:bold;">${dayName}</td>
-                <td>${safeDetail}</td>
-                <td style="color:var(--red-danger); font-weight:bold;">${exp.amount.toLocaleString()} د.ع</td>
-            </tr>
-        `;
+                <td>${window.escapeHTML(exp.detail || '-')}</td>
+                <td style="color:var(--red-danger); font-weight:bold;">${num(exp.amount).toLocaleString()} د.ع</td>
+            </tr>`;
     });
-    
+    renderRows(tbody, rows);
     document.getElementById('modal-admin-expenses').style.display = 'flex';
 };
 // دالة عرض وتصفية سجل الحركات (Audit Log)
 window.renderLogs = () => {
     const tbody = document.getElementById('logs-table-body');
-    if(!tbody) return;
-    tbody.innerHTML = '';
-    
-    let filterText = document.getElementById('log-search-text')?.value || '';
+    if (!tbody) return;
+    const rows = [];
+
+    const filterText = String(document.getElementById('log-search-text')?.value || '').toLowerCase();
     let dateFrom = document.getElementById('log-date-from')?.value;
     let dateTo = document.getElementById('log-date-to')?.value;
 
-    // الافتراضي: عرض حركات اليوم فقط لحماية الذاكرة وتسريع المتصفح
     if (!dateFrom && !dateTo) {
-        const today = new Date().toLocaleDateString();
-        dateFrom = today; dateTo = today;
-        if(document.getElementById('log-date-from')) document.getElementById('log-date-from').value = today;
-        if(document.getElementById('log-date-to')) document.getElementById('log-date-to').value = today;
+        const now = new Date();
+        const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        dateFrom = today;
+        dateTo = today;
+        if (document.getElementById('log-date-from')) document.getElementById('log-date-from').value = today;
+        if (document.getElementById('log-date-to')) document.getElementById('log-date-to').value = today;
     }
 
     const startTimestamp = dateFrom ? new Date(dateFrom + 'T00:00:00').getTime() : 0;
     const endTimestamp = dateTo ? new Date(dateTo + 'T23:59:59').getTime() : Infinity;
-    
-    const sorted = (localData.logs || []).sort((a,b) => b.timestamp - a.timestamp);
-    
+    const sorted = [...(localData.logs || [])].sort((a, b) => num(b.timestamp) - num(a.timestamp));
+
     sorted.forEach(log => {
-        // حماية الذاكرة: تجاوز الحركات التي لا تطابق التاريخ
-        if (log.timestamp < startTimestamp || log.timestamp > endTimestamp) return;
-        // فلتر البحث النصي
-        if (filterText && !log.details.includes(filterText) && !log.type.includes(filterText)) return;
-        
+        if (num(log.timestamp) < startTimestamp || num(log.timestamp) > endTimestamp) return;
+        const type = String(log.type || '');
+        const logDetails = String(log.details || '');
+        if (filterText && !logDetails.toLowerCase().includes(filterText) && !type.toLowerCase().includes(filterText)) return;
+
         let typeClass = 'log-type ';
-        if(log.type.includes('حذف')) typeClass += 'log-delete';
-        else if(log.type.includes('تعديل')) typeClass += 'log-edit';
+        if (type.includes('حذف')) typeClass += 'log-delete';
+        else if (type.includes('تعديل')) typeClass += 'log-edit';
         else typeClass += 'log-add';
 
-        let actionBtn = log.snapshot ? `<button class="top-bar-btn" style="padding: 4px 10px; font-size:12px; border-color:#4a90e2; color:#4a90e2;" onclick="window.viewLogDetails('${log.id}')" title="عرض التفاصيل"><i class="fa-solid fa-eye"></i></button>` : '-';
-        
-        // التدخل الجراحي: تعقيم تفاصيل الحركة بالكامل
-        const safeDetails = window.escapeHTML(log.details);
+        const actionBtn = log.snapshot
+            ? `<button class="top-bar-btn" style="padding: 4px 10px; font-size:12px; border-color:#4a90e2; color:#4a90e2;" onclick="window.viewLogDetails(${window.escapeJS(log.id)})" title="عرض التفاصيل"><i class="fa-solid fa-eye"></i></button>`
+            : '-';
 
-        tbody.innerHTML += `
-            <tr>
-                <td style="font-size:13px; color:var(--text-gray);">${log.date} <br> ${log.time}</td>
-                <td><span class="${typeClass}">${log.type}</span></td>
-                <td>${safeDetails}</td>
-                <td style="font-weight:bold;">${log.amount.toLocaleString()} د.ع</td>
-                <td>${actionBtn}</td>
-            </tr>
-        `;
+        rows.push(`<tr>
+            <td style="font-size:13px; color:var(--text-gray);">${window.escapeHTML(log.date || '-')} <br> ${window.escapeHTML(log.time || '-')}</td>
+            <td><span class="${typeClass}">${window.escapeHTML(type)}</span></td>
+            <td>${window.escapeHTML(logDetails)}</td>
+            <td style="font-weight:bold;">${num(log.amount).toLocaleString()} د.ع</td>
+            <td>${actionBtn}</td>
+        </tr>`);
     });
+    renderRows(tbody, rows);
 };
 
 // ==========================================
@@ -3920,17 +4825,26 @@ window.renderLogs = () => {
 // ==========================================
 if (typeof require !== 'undefined') {
     const { ipcRenderer } = require('electron');
+    let updateReadyToInstall = false;
     
-    // عند وجود تحديث جديد (استقبال التفاصيل)
     ipcRenderer.on('update-available', (event, info) => {
         const modal = document.getElementById('update-modal');
         if (modal) {
+            updateReadyToInstall = false;
             let versionText = typeof info === 'string' ? info : info.version;
-            // سحب التفاصيل من GitHub، وإذا لم تكتب أنت شيئاً سيضع نصاً افتراضياً
-            let notesText = typeof info === 'object' && info.releaseNotes ? info.releaseNotes : '<li>تحسينات شاملة على أداء واستقرار النظام.</li><li>تحديثات أمنية وإصلاحات خلفية.</li>';
+            let notesText = typeof info === 'object' && info.releaseNotes ? info.releaseNotes : 'تحسينات شاملة على أداء واستقرار النظام. تحديثات أمنية وإصلاحات خلفية.';
+            const plainNotes = String(notesText).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
             
             document.getElementById('update-version-text').innerText = `إصدار جديد (v${versionText}) متاح للتحميل!`;
-            document.getElementById('update-release-notes').innerHTML = `<strong style="color:var(--gold);">أبرز ما في هذا التحديث:</strong><div style="margin-top: 5px; line-height: 1.6;">${notesText}</div>`;
+            const notesEl = document.getElementById('update-release-notes');
+            notesEl.textContent = 'أبرز ما في هذا التحديث: ' + plainNotes;
+            const downloadBtn = document.getElementById('btn-download-update');
+            downloadBtn.style.display = 'inline-block';
+            downloadBtn.disabled = false;
+            downloadBtn.textContent = 'تحميل الآن';
+            document.getElementById('btn-ignore-update').style.display = 'inline-block';
+            document.getElementById('btn-ignore-update').textContent = 'تجاهل مؤقتاً';
+            document.getElementById('update-progress-container').style.display = 'none';
             modal.style.display = 'flex';
         }
     });
@@ -3943,11 +4857,17 @@ if (typeof require !== 'undefined') {
 
     // زر التحميل
     document.getElementById('btn-download-update')?.addEventListener('click', () => {
-        ipcRenderer.send('start-download'); // إرسال الأمر للرادار
+        if (updateReadyToInstall) {
+            ipcRenderer.send('install-update');
+            return;
+        }
+        ipcRenderer.send('start-download');
         document.getElementById('btn-download-update').style.display = 'none';
-        document.getElementById('btn-ignore-update').style.display = 'none';
+        const ignoreButton = document.getElementById('btn-ignore-update');
+        ignoreButton.style.display = 'inline-block';
+        ignoreButton.textContent = 'إخفاء ومتابعة الاستخدام';
         document.getElementById('update-progress-container').style.display = 'block';
-        document.getElementById('update-version-text').innerText = 'جاري التحميل... يمكنك إكمال البيع ولن يتم الإغلاق الآن';
+        document.getElementById('update-version-text').innerText = 'جاري التحميل... يمكنك إخفاء النافذة ومتابعة البيع';
     });
 
     // شريط التقدم الحي مع إظهار النسبة المئوية كأرقام
@@ -3961,13 +4881,18 @@ if (typeof require !== 'undefined') {
 
     // التقاط الأخطاء لكي لا يبقى الزر معلقاً على الصفر
     ipcRenderer.on('update-error', (event, errMsg) => {
+        updateReadyToInstall = false;
         const textEl = document.getElementById('update-version-text');
-        if(textEl) {
-            textEl.innerHTML = `<span style="color:var(--red-danger);">فشل التحديث! تأكد من الإنترنت أو أن المستودع على GitHub (Public).</span><br><small style="font-size:11px; color:#666;">الخطأ الفني: ${errMsg}</small>`;
-        }
+        if(textEl) textEl.textContent = 'فشل التحديث! تأكد من الإنترنت أو أن مستودع التحديثات متاح.';
         
         const container = document.getElementById('update-progress-container');
         if(container) container.style.display = 'none';
+        const downloadButton = document.getElementById('btn-download-update');
+        if (downloadButton) {
+            downloadButton.style.display = 'inline-block';
+            downloadButton.disabled = false;
+            downloadButton.textContent = 'إعادة المحاولة';
+        }
         
         const btnIgnore = document.getElementById('btn-ignore-update');
         if(btnIgnore) {
@@ -3976,15 +4901,17 @@ if (typeof require !== 'undefined') {
         }
     });
 
-    // عند اكتمال التحميل وجاهزية التثبيت
     ipcRenderer.on('update-ready', () => {
+        updateReadyToInstall = true;
         document.getElementById('update-progress-container').style.display = 'none';
-        document.getElementById('update-version-text').innerText = '✅ اكتمل التحميل! سيتم إعادة تشغيل النظام وتحديثه الآن...';
-        
-        // إغلاق النظام وتثبيت التحديث خلال ثانيتين
-        setTimeout(() => {
-            ipcRenderer.send('install-update');
-        }, 2000);
+        document.getElementById('update-version-text').innerText = 'اكتمل التحميل. يمكنك تثبيت التحديث وإعادة التشغيل الآن، أو متابعة العمل وتثبيته لاحقاً.';
+        const downloadButton = document.getElementById('btn-download-update');
+        downloadButton.style.display = 'inline-block';
+        downloadButton.disabled = false;
+        downloadButton.textContent = 'تثبيت وإعادة التشغيل الآن';
+        const btnIgnore = document.getElementById('btn-ignore-update');
+        btnIgnore.style.display = 'block';
+        btnIgnore.innerText = 'تثبيت لاحقاً';
     });
 }
 // محرك التلميحات العائمة الذكية (Custom Tooltips Engine)

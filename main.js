@@ -1,10 +1,89 @@
 const { app, BrowserWindow, ipcMain } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
+const crypto = require('crypto');
 // تعطيل التحذيرات الأمنية المزعجة في بيئة التطوير
 process.env['ELECTRON_DISABLE_SECURITY_WARNINGS'] = 'true';
 
 let mainWindow;
+let printQueue = Promise.resolve();
+const activePrintJobs = new Map();
+
+function withTimeout(promise, timeoutMs, message) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function printHiddenWindow(printWin) {
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (success, reason) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve({ success: !!success, reason: success ? '' : String(reason || 'تعذّر إكمال الطباعة') });
+        };
+        const timer = setTimeout(() => finish(false, 'انتهت مهلة الاتصال بالطابعة'), 15000);
+        try {
+            printWin.webContents.print({
+                silent: true,
+                printBackground: true,
+                deviceName: '',
+                margins: { marginType: 'none' },
+                pageSize: 'A5'
+            }, (success, failureReason) => finish(success, failureReason));
+        } catch (error) {
+            finish(false, error.message);
+        }
+    });
+}
+
+async function runSilentPrint(htmlContent) {
+    let printWin;
+    try {
+        if (typeof htmlContent !== 'string' || !htmlContent.trim()) {
+            throw new Error('محتوى الطباعة فارغ');
+        }
+
+        printWin = new BrowserWindow({
+            show: false,
+            parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+            modal: false,
+            webPreferences: { nodeIntegration: false, contextIsolation: true }
+        });
+
+        await withTimeout(
+            printWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(htmlContent)),
+            10000,
+            'تعذّر تحميل صفحة الطباعة'
+        );
+        await withTimeout(
+            printWin.webContents.executeJavaScript('window.__royalPrintReady || true', true),
+            6000,
+            'تعذّر تجهيز خطوط وصور الطباعة'
+        );
+        return await printHiddenWindow(printWin);
+    } catch (error) {
+        return { success: false, reason: error.message || String(error) };
+    } finally {
+        if (printWin && !printWin.isDestroyed()) printWin.destroy();
+    }
+}
+
+ipcMain.handle('print-silent', (event, htmlContent) => {
+    const key = crypto.createHash('sha256').update(String(htmlContent || '')).digest('hex');
+    if (activePrintJobs.has(key)) return activePrintJobs.get(key);
+
+    const job = printQueue
+        .then(() => runSilentPrint(htmlContent))
+        .finally(() => activePrintJobs.delete(key));
+    activePrintJobs.set(key, job);
+    printQueue = job.catch(() => {});
+    return job;
+});
 
 function createWindow() {
     // إعداد النافذة الرئيسية للتطبيق
@@ -78,7 +157,20 @@ autoUpdater.on('update-available', (info) => {
 
 // 2. استلام أمر "تحميل الآن" من الكاشير
 ipcMain.on('start-download', () => {
-    autoUpdater.downloadUpdate();
+    try {
+        Promise.resolve(autoUpdater.downloadUpdate()).catch(err => {
+            console.log('فشل تحميل التحديث:', err.message);
+            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update-error', err.message);
+        });
+    } catch (error) {
+        console.log('فشل بدء تحميل التحديث:', error.message);
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update-error', error.message);
+    }
+});
+
+autoUpdater.on('error', (error) => {
+    console.log('خطأ في تحديث النظام:', error.message);
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update-error', error.message);
 });
 
 // 3. إرسال نسبة التحميل لشريط التقدم في الشاشة
@@ -130,31 +222,4 @@ app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
         createWindow();
     }
-});
-
-// استلام طلب الطباعة الصامتة من الكاشير
-ipcMain.on('print-silent', (event, htmlContent) => {
-    // إنشاء نافذة وهمية (مخفية تماماً) مخصصة للطباعة فقط
-    let printWin = new BrowserWindow({ 
-        show: false,
-        webPreferences: { nodeIntegration: true }
-    });
-
-    // تحويل كود الـ HTML إلى صيغة مقروءة للنافذة
-    printWin.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(htmlContent));
-
-    // بمجرد تحميل الفاتورة في النافذة المخفية، نعطي أمر الطباعة الصامتة
-    printWin.webContents.on('did-finish-load', () => {
-        printWin.webContents.print({
-            silent: true, 
-            printBackground: true, 
-            deviceName: '',
-            margins: { marginType: 'none' }, // مسح الهوامش الوهمية من الأعلى والأسفل
-            pageSize: 'A5' // إجبار النظام على مقاس الورق الدقيق
-        }, (success, failureReason) => {
-            if (!success) console.log('فشلت الطباعة:', failureReason);
-            // إغلاق النافذة الوهمية فور الانتهاء لتنظيف الذاكرة
-            printWin.close();
-        });
-    });
 });

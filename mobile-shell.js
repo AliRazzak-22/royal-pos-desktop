@@ -955,6 +955,16 @@ html.is-mobile .m-sheet-x {
     filter: drop-shadow(0 6px 12px rgba(0,0,0,.5));
 }
 html.is-mobile .m-sheet-x:active { background: linear-gradient(160deg, rgba(214,236,255,.34), rgba(20,34,54,.92)); }
+html.is-mobile #modal-active-orders .m-sheet-x,
+html.is-mobile #modal-invoices .m-sheet-x,
+html.is-mobile #modal-previous-expenses .m-sheet-x,
+html.is-mobile #modal-admin-expenses .m-sheet-x {
+    width: 48px;
+    height: 48px;
+    font-size: 28px;
+    background: rgba(255,255,255,.16), rgba(12,19,30,.96);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.34), 0 6px 16px rgba(0,0,0,.55);
+}
 
 /* ------------------------- نافذة تفاصيل الصرفيات ------------------------- */
 html.is-mobile .m-exp-modal .modal-title { position: static; padding-inline-end: 60px; }
@@ -1583,7 +1593,6 @@ html.is-mobile #bento-current-pieces {
 }
 /* صحن الأيقونة: المتجر يضيف ظلاً ذهبياً !important حول كل أيقونة */
 html.is-mobile #admin-screen .stat-icon { box-shadow: none !important; text-shadow: none !important; }
-html.is-mobile .stat-card[onclick*="costs"] .stat-icon,
 html.is-mobile .stat-card[onclick*="logs"] .stat-icon {
     background:
         linear-gradient(152deg, rgba(255,255,255,.20) 0%, rgba(255,255,255,.05) 44%, rgba(255,255,255,.11) 100%),
@@ -2544,17 +2553,19 @@ html.is-mobile .modal-footer-sticky {
         content.dataset.mDragBound = '1';
         let sy = 0, dy = 0, active = false, t0 = 0;
         content.addEventListener('touchstart', (e) => {
-            if (e.touches.length > 1) return;
-            const scrollerIsTop = content.scrollTop <= 0;
-            const onHeader = !!e.target.closest('.modal-title, .m-grab, .m-sheet-x');
-            if (!scrollerIsTop && !onHeader) return;
+            if (e.touches.length > 1 || content.scrollTop > 1) return;
             active = true; sy = e.touches[0].clientY; dy = 0; t0 = now();
             content.classList.add('m-live');
         }, { passive: true });
         content.addEventListener('touchmove', (e) => {
             if (!active) return;
             dy = e.touches[0].clientY - sy;
-            if (dy < 0) dy *= 0.25;
+            if (dy <= 0) {
+                active = false;
+                content.classList.remove('m-live');
+                content.style.transform = '';
+                return;
+            }
             content.style.transform = 'translateY(' + dy.toFixed(1) + 'px)';
         }, { passive: true });
         const end = () => {
@@ -2932,6 +2943,9 @@ html.is-mobile .modal-footer-sticky {
         const admin = document.getElementById(ADMIN_ID);
         const toasts = document.getElementById('toast-container');
         if (!window.MutationObserver) return;
+        /* لا مراقبين دائمين على لوحة الأدمن والإشعارات حين لا مسرح للقفل */
+        const lock = document.getElementById(LOGIN_ID);
+        if (lock && lock.dataset.sharedLogin === '1') return;
         if (admin) {
             new MutationObserver(() => {
                 /* النجاح انتقال لا حالة: لو كانت اللوحة مفتوحة أصلاً، أو أُضيف أي صنف
@@ -3333,7 +3347,8 @@ html.is-mobile .modal-footer-sticky {
     /* ---- الباني: يعيد تركيب نافذة النظام نفسها دون حذف أي إجراء أو معلومة ---- */
     function buildLockScreen() {
         const modal = document.getElementById(LOGIN_ID);
-        if (!modal || modal.dataset.mLock === '1') return;
+        /* شاشة القفل المشتركة (royal-login.js) تكفلت بها: لا نسخة ثانية ولا مسرح */
+        if (!modal || modal.dataset.mLock === '1' || modal.dataset.sharedLogin === '1') return;
         const input = document.getElementById('admin-password');
         const content = modal.querySelector('.modal-content');
         const oldTitle = content.querySelector('.modal-title');
@@ -3688,7 +3703,7 @@ html.is-mobile .modal-footer-sticky {
     function watchAdminOpen() {
         const admin = document.getElementById(ADMIN_ID);
         if (!admin) return;
-        const sync = () => {
+        const run = () => {
             if (admin.classList.contains('active-screen')) {
                 if (!state.started) mount();
                 showAdminChrome();
@@ -3696,6 +3711,15 @@ html.is-mobile .modal-footer-sticky {
             } else {
                 document.body.classList.remove('m-admin');
             }
+        };
+        /* أول تركيب للوحة هو الثقيل، فلو ركبه إطار تلاشي القفل (150ms) تحوّل
+           إلى مهمة تُجمّد الحركة؛ يُدفع مهمةً واحدة إلى الوراء والباقي فوري. */
+        let pending = false;
+        const sync = () => {
+            if (!admin.classList.contains('active-screen') || state.started) { run(); return; }
+            if (pending) return;
+            pending = true;
+            setTimeout(() => { pending = false; run(); }, 0);
         };
         new MutationObserver(sync).observe(admin, { attributes: true, attributeFilter: ['class'] });
         sync();
@@ -3739,7 +3763,6 @@ html.is-mobile .modal-footer-sticky {
         paintTransforms();
         bindGestures();
         bindBounceGuard();
-        observeSheets();
         bindKeyboard();
         bindTodayPanel();
         mirrorConnection();
@@ -3781,6 +3804,7 @@ html.is-mobile .modal-footer-sticky {
         injectChrome();
         buildLockScreen();
         watchUnlock();
+        observeSheets();
         watchAdminOpen();
         window.addEventListener('resize', onResize, { passive: true });
         window.addEventListener('orientationchange', () => setTimeout(onResize, 260), { passive: true });

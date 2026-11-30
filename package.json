@@ -1,22 +1,25 @@
 {
-  "name": "royal-pos",
-  "version": "1.0.10",
+  "name": "royal-sestem",
+  "version": "1.0.13",
   "description": "Royal Laundry POS System",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "build": "electron-builder -w"
+    "build": "electron-builder -w",
+    "test:perf": "node --test tests/performance.test.js",
+    "measure:perf": "node scripts/measure-performance.js",
+    "check:perf": "node scripts/measure-performance.js --check"
   },
   "repository": {
     "type": "git",
     "url": "https://github.com/AliRazzak-22/royal-pos-desktop.git"
   },
   "dependencies": {
-    "electron-updater": "^6.1.8"
+    "electron-updater": "^6.8.9"
   },
   "devDependencies": {
-    "electron": "^29.1.0",
-    "electron-builder": "^24.9.1"
+    "electron": "^44.4.1",
+    "electron-builder": "^26.15.3"
   },
   "build": {
     "appId": "com.royal.pos",

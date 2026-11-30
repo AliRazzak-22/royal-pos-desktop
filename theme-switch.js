@@ -18,7 +18,7 @@
         else root.style.removeProperty('--noir-bg-image');
     };
 
-    var BG_FILES = ['bg.jpg', 'bg.jpeg', 'bg.png', 'bg.webp', 'background.jpg', 'background.png'];
+    var BG_FILES = ['bg.webp', 'bg.png', 'bg.jpg', 'bg.jpeg', 'background.jpg', 'background.png'];
     var probe = function (i) {
         if (i >= BG_FILES.length) return;
         var src;
@@ -76,9 +76,6 @@
             var host = (actions && actions.classList.contains('top-bar')) ? pos : actions;
             host.insertBefore(makeCluster('np-top'), (host === pos ? null : host.firstChild));
         }
-        var side = document.querySelector('.admin-sidebar');
-        if (side && side.firstElementChild) side.insertBefore(makeCluster('np-side'), side.firstElementChild.nextSibling);
-
         var main = document.getElementById('main-screen');
         if (main) main.appendChild(makeCluster('np-corner'));
 
@@ -94,7 +91,7 @@
     };
 
     root.setAttribute('data-theme', mode());
-    if (mode() === 'noir') applyBg('bg.png');
+    if (mode() === 'noir') applyBg('bg.webp');
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
     else mount();

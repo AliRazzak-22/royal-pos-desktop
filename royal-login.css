@@ -1,0 +1,625 @@
+/* =========================================================================
+   شاشة قفل الإدارة المشتركة — نسخة خفيفة وربّ السمة
+   لا ألوان ثابتة هنا: كل مقدار يُقرأ من متغيّرات السمة التي يحدّدها النظام،
+   فشاشة القفل تتبع الذهبي/الأسود أو الزجاجي الرصاصي/الأبيض أو ليلية الجوال
+   ونهاره بلا تعديل إضافي. ولا حركة لا نهائية: الانتقالات قصيرة على
+   opacity وtransform وحدهما، وتنتهي فتنام.
+   ========================================================================= */
+
+/* —— الأساس: هويّة الجوال الزجاجية (تُورَّث من royal-glass.js) —— */
+html.royal-login {
+    --lk-bg: var(--m-bg, #03060c);
+    --lk-bg-image: var(--m-sheen, none);
+    --lk-card-bg: var(--m-glass-bg, rgba(22,47,94,.68));
+    --lk-card-grad: var(--m-glass, linear-gradient(160deg, rgba(255,255,255,.075), rgba(255,255,255,.02) 48%, rgba(255,255,255,.05)));
+    --lk-rim: var(--m-rim, inset 0 1px 0 rgba(255,255,255,.22), inset 0 0 0 1px rgba(255,255,255,.06));
+    --lk-lift: var(--m-lift, 0 18px 40px rgba(1,6,16,.55));
+    --lk-line: var(--m-line, rgba(255,255,255,.12));
+    --lk-hair: var(--m-hair, rgba(255,255,255,.075));
+    --lk-text: var(--m-text, #eaf3ff);
+    --lk-muted: var(--m-muted, #94aac6);
+    --lk-faint: var(--m-faint, #7f9ab7);
+    --lk-accent: var(--m-accent, var(--gold, #5aa8ff));
+    --lk-accent-2: var(--m-accent2, var(--gold, #93d6ff));
+    --lk-flow: var(--gold-gradient, linear-gradient(135deg, #79c4ff, #3b8bf0 48%, #3646d6));
+    --lk-on-accent: #04121f;
+    --lk-fill: rgba(255,255,255,.05);
+    --lk-fill-on: rgba(255,255,255,.12);
+    --lk-ok: var(--m-green, var(--green-success, #3ddc97));
+    --lk-bad: var(--m-red, var(--red-danger, #ff5d6c));
+    --lk-warn: #fbbf24;
+    --lk-radius: var(--m-radius-card, 22px);
+    --lk-radius-cell: var(--m-radius-pill, 17px);
+    --lk-ease: var(--m-ease, cubic-bezier(.22,.9,.24,1));
+    --lk-ease-out: var(--m-ease-out, cubic-bezier(.16,1,.3,1));
+    --lk-num: "Outfit", "Cairo", -apple-system, "Segoe UI", system-ui, sans-serif;
+}
+
+/* —— الكمبيوتر: السمة الذهبية السوداء —— */
+html.royal-login:not(.is-mobile)[data-theme="gold"] {
+    --lk-bg: var(--black-bg, #0a0a0a);
+    --lk-bg-image: radial-gradient(120% 76% at 50% 0%, rgba(212,175,55,.10), transparent 62%);
+    --lk-card-bg: var(--dark-gray, #151413);
+    --lk-card-grad: linear-gradient(160deg, rgba(255,255,255,.06), rgba(255,255,255,.015) 50%, rgba(212,175,55,.055));
+    --lk-rim: inset 0 1px 0 rgba(255,255,255,.18), inset 0 0 0 1px rgba(212,175,55,.16);
+    --lk-lift: 0 24px 54px rgba(0,0,0,.62);
+    --lk-line: rgba(212,175,55,.20);
+    --lk-hair: rgba(212,175,55,.12);
+    --lk-text: var(--text-white, #f6f1e4);
+    --lk-muted: rgba(226,216,192,.66);
+    --lk-faint: rgba(208,196,168,.42);
+    --lk-accent: var(--gold, #D4AF37);
+    --lk-accent-2: #F3E5AB;
+    --lk-flow: var(--gold-gradient, linear-gradient(135deg, #F3E5AB 0%, #D4AF37 50%, #996515 100%));
+    --lk-on-accent: #14100a;
+    --lk-fill: rgba(255,255,255,.045);
+    --lk-fill-on: rgba(212,175,55,.16);
+    --lk-ok: var(--green-success, #2ed573);
+    --lk-bad: var(--red-danger, #ff4757);
+    --lk-warn: #fbbf24;
+}
+
+/* —— الكمبيوتر: السمة الزجاجية الرصاصية البيضاء —— */
+html.royal-login:not(.is-mobile)[data-theme="noir"] {
+    --lk-bg: #070a0d;
+    /* صورة النظام نفسها خلف البطاقة، وحِبر داكن فوقها: هوية الزجاج بلا غباش */
+    --lk-bg-image: radial-gradient(48% 40% at 50% 44%, rgba(255,255,255,.12), transparent 72%), linear-gradient(180deg, rgba(7,10,13,.52) 0%, rgba(7,10,13,.74) 58%, rgba(7,10,13,.9) 100%), var(--noir-bg-image, none);
+    /* زجاج أبيض بقاعٍ رصاصي: حليبٌ مسطّح لا، بل طبقة لها سماكة وظلّ */
+    --lk-card-bg: rgba(248,251,254,.66);
+    --lk-card-grad: linear-gradient(168deg, rgba(255,255,255,.94) 0%, rgba(255,255,255,.58) 46%, rgba(206,222,236,.72) 100%);
+    --lk-rim: inset 0 1px 0 rgba(255,255,255,.96), inset 0 0 0 1px rgba(255,255,255,.55), inset 0 -20px 28px -24px rgba(11,16,20,.34);
+    --lk-lift: 0 30px 66px rgba(3,7,11,.56), 0 6px 16px rgba(3,7,11,.30);
+    --lk-line: rgba(11,16,20,.20);
+    --lk-hair: rgba(11,16,20,.13);
+    --lk-text: #080d12;
+    --lk-muted: rgba(11,16,20,.70);
+    --lk-faint: rgba(11,16,20,.60);
+    --lk-accent: #16222c;
+    --lk-accent-2: #2b3a48;
+    /* لاك أسود لامع: العنوان والزرّ من مرمر السمة نفسه */
+    --lk-flow: linear-gradient(135deg, #0b1218 0%, #22313f 46%, #0e161d 100%);
+    --lk-on-accent: #f5fafd;
+    --lk-fill: rgba(236,243,249,.82);
+    --lk-fill-on: #ffffff;
+    --lk-lift-btn: 0 12px 26px rgba(11,16,20,.30);
+    --lk-ok: var(--ok-d, #04502f);
+    --lk-bad: var(--bad-d, #8f1226);
+    --lk-warn: #8a5a06;
+    --lk-radius: var(--r-lg, 22px);
+}
+
+/* —— الجوال نهاراً: حبر غامق فوق لؤلؤ، والألوان تُقرأ من المتغيّرات الحية —— */
+html.royal-login.is-mobile body.rg-light {
+    --lk-on-accent: #f7fbff;
+    --lk-fill: rgba(255,255,255,.66);
+    --lk-fill-on: rgba(255,255,255,.94);
+    --lk-ok: #0f7a4f;
+    --lk-bad: #c0294a;
+    --lk-warn: #a16207;
+}
+
+/* ============================ الغلاف ============================ */
+html.royal-login #modal-admin-login.m-lock-screen {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 9800;
+    align-items: center;
+    justify-content: center;
+    padding: max(12px, env(safe-area-inset-top)) 14px max(12px, env(safe-area-inset-bottom));
+    overflow: hidden;
+    touch-action: manipulation;
+    background-color: var(--lk-bg);
+    background-image: var(--lk-bg-image);
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: cover;
+    color: var(--lk-text);
+    opacity: 1;
+    /* لا backdrop-filter: الغباش خلف البطاقة هو أغلى ما في الشاشة على معالج
+       الرسوم، والسمة تُقرأ من اللون نفسه لا من شفافية مُغبَّشة */
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    transition: opacity .2s ease;
+}
+html.royal-login #modal-admin-login.m-lock-screen.m-lk-out { opacity: 0; }
+/* لا غباش في أي عنصر داخل الشاشة: الورقة النظامية تُلبس الأزرار backdrop-filter،
+   وهو أغلى رسم على الجهاز الضعيف، والسمة تُقرأ من اللون لا من الغباش */
+html.royal-login #modal-admin-login *,
+html.royal-login #modal-admin-login { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+html.royal-login #modal-admin-login.m-lock-screen .modal-content {
+    position: relative;
+    width: 100% !important;
+    max-width: none !important;
+    height: 100% !important;
+    min-height: 0 !important;
+    max-height: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    overflow: hidden !important;
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    animation: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    /* جسر الرموز: أوراق النظام القديمة تلوّن نصوص .modal-content من
+       --text-white/--text-gray/--gold، ومن غير الجسر يرث القفل لوناً من خارج
+       السمة فيبيضّ الحبر فوق الزجاج. هنا تُقرأ الرموز من لوحة القفل نفسها. */
+    --text-white: var(--lk-text);
+    --text-gray: var(--lk-muted);
+    --gold: var(--lk-text);
+    --gold-gradient: var(--lk-flow);
+    --green-success: var(--lk-ok);
+    --red-danger: var(--lk-bad);
+}
+/* إعادة تأكيد بعد الجسر: ما يجب ألا يكون حبراً خالصاً يبقى على درجته */
+html.royal-login #modal-admin-login .m-lk-hello,
+html.royal-login #modal-admin-login .m-lk-hello span { color: var(--lk-faint); }
+html.royal-login #modal-admin-login .m-lk-sub,
+html.royal-login #modal-admin-login .m-lk-sub span { color: var(--lk-muted); }
+html.royal-login #modal-admin-login .m-lk-hint,
+html.royal-login #modal-admin-login .m-lk-hint span { color: var(--lk-faint); }
+html.royal-login #modal-admin-login .m-lk-err { color: var(--lk-bad); }
+html.royal-login #modal-admin-login .m-lk-err.cool { color: var(--lk-warn); }
+html.royal-login #modal-admin-login .m-otp b { color: var(--lk-text); }
+html.royal-login #modal-admin-login .m-otp b u { color: inherit; }
+html.royal-login #modal-admin-login .m-pad button > span { color: inherit; }
+html.royal-login #modal-admin-login .m-lk-card .modal-title { color: var(--lk-text); }
+html.royal-login #modal-admin-login .m-lk-shell[data-state="ok"] .m-otp b,
+html.royal-login #modal-admin-login .m-lk-shell[data-state="ok"] .m-otp b u { color: var(--lk-ok); }
+html.royal-login #modal-admin-login .m-lk-shell[data-state="bad"] .m-otp b,
+html.royal-login #modal-admin-login .m-lk-shell[data-state="bad"] .m-otp b u { color: var(--lk-bad); }
+
+/* ============================ البطاقة ============================ */
+html.royal-login .m-lk-shell {
+    position: relative;
+    z-index: 2;
+    width: min(92vw, 366px);
+    margin: 0 auto;
+}
+html.royal-login .m-lk-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    box-sizing: border-box;
+    width: 100%;
+    margin: 0;
+    padding: 20px 22px 20px;
+    border: 1px solid var(--lk-hair);
+    border-radius: var(--lk-radius);
+    text-align: center;
+    color: var(--lk-text);
+    background: var(--lk-card-grad), var(--lk-card-bg);
+    box-shadow: var(--lk-rim), var(--lk-lift);
+}
+
+/* الإقلاع: غلاف واحد يرتفع، وأسطر البطاقة تتبعه بتأخير ثابت */
+@keyframes mLkEnter { from { opacity: 0; transform: translate3d(0,12px,0) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes mLkRise { from { opacity: 0; transform: translate3d(0,8px,0); } to { opacity: 1; transform: none; } }
+html.royal-login .m-lk-shell.entering { animation: mLkEnter .3s var(--lk-ease) both; }
+html.royal-login .m-lk-shell.entering .m-lk-card > * { animation: mLkRise .34s var(--lk-ease) both; }
+html.royal-login .m-lk-shell.entering .m-lk-card > :nth-child(2) { animation-delay: .04s; }
+html.royal-login .m-lk-shell.entering .m-lk-card > :nth-child(3) { animation-delay: .08s; }
+html.royal-login .m-lk-shell.entering .m-lk-card > :nth-child(4) { animation-delay: .12s; }
+html.royal-login .m-lk-shell.entering .m-lk-card > :nth-child(5) { animation-delay: .16s; }
+html.royal-login .m-lk-shell.entering .m-lk-card > :nth-child(6) { animation-delay: .2s; }
+html.royal-login .m-lk-shell.entering .m-lk-card > :nth-child(7) { animation-delay: .24s; }
+
+/* ============================ الشعار ============================ */
+html.royal-login .m-lk-chip {
+    position: relative;
+    width: 46px;
+    height: 46px;
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    border: 1px solid var(--lk-hair);
+    border-radius: calc(var(--lk-radius) - 7px);
+    background: var(--lk-fill);
+    box-shadow: var(--lk-rim);
+    transition: border-color .24s ease, background-color .24s ease, color .24s ease;
+}
+html.royal-login .m-lk-chip svg { position: absolute; width: 22px; height: 22px; display: block; overflow: visible; }
+html.royal-login .m-lk-chip svg path,
+html.royal-login .m-lk-chip svg circle { fill: none; stroke: var(--lk-text); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+html.royal-login .m-arc, html.royal-login .m-tick { opacity: 0; transition: opacity .18s ease; }
+html.royal-login .m-lk-shell[data-state="wait"] .m-lock { opacity: 0; }
+html.royal-login .m-lk-shell[data-state="wait"] .m-arc { opacity: 1; animation: mLkSpin .85s linear infinite; }
+html.royal-login .m-lk-shell[data-state="ok"] .m-lock,
+html.royal-login .m-lk-shell[data-state="bad"] .m-lock { opacity: 0; }
+html.royal-login .m-lk-shell[data-state="ok"] .m-tick { opacity: 1; }
+html.royal-login .m-lk-shell[data-state="ok"] .m-lk-chip { border-color: var(--lk-ok); background: color-mix(in srgb, var(--lk-ok) 14%, transparent); }
+html.royal-login .m-lk-shell[data-state="ok"] .m-tick path { stroke: var(--lk-ok); }
+html.royal-login .m-lk-shell[data-state="bad"] .m-lk-chip { border-color: var(--lk-bad); background: color-mix(in srgb, var(--lk-bad) 12%, transparent); }
+@keyframes mLkSpin { to { transform: rotate(360deg); } }
+
+/* ============================ النصوص ============================ */
+html.royal-login .m-lk-hello {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    margin: 0 0 7px;
+    font-size: 10px;
+    font-weight: 800;
+    color: var(--lk-faint);
+}
+html.royal-login .m-lk-hello i {
+    width: 3px; height: 3px;
+    border-radius: 50%;
+    background: var(--lk-accent);
+}
+html.royal-login .m-lk-card .modal-title {
+    display: block;
+    margin: 0 0 6px !important;
+    padding: 0 !important;
+    font-size: 22px !important;
+    font-weight: 700 !important;
+    line-height: 1.4;
+    color: var(--lk-text);
+}
+html.royal-login .m-lk-card .modal-title > i { display: none; }
+html.royal-login .m-lk-word { display: inline-block; }
+/* تدرّج الاسم هو تدرّج السمة نفسه: لا لون شاشة واحد مكتوب بيد */
+html.royal-login .m-lk-key {
+    background-image: var(--lk-flow);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    text-shadow: none !important;
+}
+html.royal-login .m-lk-shell[data-state="ok"] .m-lk-key { background-image: none; color: var(--lk-ok); -webkit-text-fill-color: var(--lk-ok); }
+html.royal-login .m-lk-sub {
+    margin: 0 0 20px !important;
+    font-size: 12.5px;
+    line-height: 1.65;
+    font-weight: 400;
+    color: var(--lk-muted);
+    transition: opacity .24s ease;
+}
+html.royal-login .m-lk-live { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); }
+html.royal-login .m-lk-err {
+    min-height: 18px;
+    margin: 8px 0 0;
+    font-size: 12px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--lk-bad);
+    opacity: 0;
+    transition: opacity .2s ease;
+}
+html.royal-login .m-lk-err.on { opacity: 1; }
+html.royal-login .m-lk-err.cool { color: var(--lk-warn); }
+html.royal-login .m-lk-hint {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    margin: 8px 0 0;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--lk-faint);
+}
+html.royal-login .m-lk-hint i { font-size: 10px; display: inline-block; color: var(--lk-accent); }
+
+/* ============================ خانات الرمز ============================ */
+html.royal-login .m-lk-card .input-group { width: 100%; margin: 0 !important; position: relative; }
+html.royal-login .m-lk-card .input-group label { display: none; }
+html.royal-login .m-otp {
+    position: relative;
+    direction: ltr;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 56px));
+    width: fit-content;
+    margin: 0 auto;
+    gap: 12px;
+    z-index: 1;
+}
+html.royal-login .m-otp b {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 58px;
+    aspect-ratio: 1 / 1.04;
+    margin: 0;
+    border: 1px solid var(--lk-line);
+    border-radius: var(--lk-radius-cell);
+    font-family: var(--lk-num);
+    font-size: 26px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    color: var(--lk-text);
+    background: var(--lk-fill);
+    box-shadow: inset 0 1px 0 var(--lk-hair);
+    transition: background-color .22s ease, border-color .22s ease, color .22s ease;
+}
+html.royal-login .m-otp b u { display: block; text-decoration: none; }
+html.royal-login .m-otp b.filled { background: var(--lk-fill-on); border-color: var(--lk-accent); }
+/* حلقة الرقم الداخل: طبقة واحدة تتوسّع وتخبو، تُعاد بتشغيل اسمين يتبادلانهما */
+html.royal-login .m-otp b::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    border: 1.5px solid var(--lk-accent);
+    opacity: 0;
+    pointer-events: none;
+}
+html.royal-login .m-otp b.pa::after,
+html.royal-login .m-otp b.pb::after { animation: mLkRing 460ms var(--lk-ease-out) both; }
+html.royal-login .m-otp b.pa u,
+html.royal-login .m-otp b.pb u { animation: mLkLand 300ms var(--lk-ease) both; }
+@keyframes mLkRing { from { opacity: .55; transform: scale(.92); } to { opacity: 0; transform: scale(1.22); } }
+@keyframes mLkLand {
+    0% { opacity: 0; transform: translate3d(0,8px,0) scale(.8); }
+    45% { opacity: 1; transform: translate3d(0,-1px,0) scale(1.04); }
+    100% { opacity: 1; transform: none; }
+}
+/* المؤشّر ينزلق بمقدار خانة واحدة: كتابة صفة واحدة، ولا قياس في JS */
+html.royal-login .m-otp-glide {
+    position: absolute;
+    left: 0;
+    top: 0;
+    height: 100%;
+    width: calc((100% - 36px) / 4);
+    z-index: 3;
+    border: 1px solid var(--lk-accent);
+    border-radius: var(--lk-radius-cell);
+    pointer-events: none;
+    opacity: 1;
+    transform: translate3d(calc(var(--lk-i, 0) * (100% + 12px)), 0, 0);
+    transition: transform .22s var(--lk-ease), opacity .2s ease;
+}
+html.royal-login .m-otp-glide.off { opacity: 0; }
+html.royal-login .m-otp-caret {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 1.5px;
+    height: 24px;
+    margin: -12px 0 0 -.75px;
+    border-radius: 2px;
+    background: var(--lk-accent-2);
+    animation: mCaret 1.05s ease-in-out infinite;
+}
+@keyframes mCaret { 0%, 100% { opacity: 1; } 50% { opacity: .18; } }
+html.royal-login .input-group .m-otp-input {
+    position: absolute !important;
+    left: 0 !important; right: 0 !important; top: 0 !important; bottom: 0 !important;
+    width: 100% !important; height: 100% !important;
+    min-height: 0 !important;
+    padding: 0 !important; margin: 0 !important;
+    border: none !important;
+    border-radius: var(--lk-radius-cell) !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    color: transparent !important;
+    -webkit-text-fill-color: transparent !important;
+    caret-color: transparent !important;
+    direction: ltr;
+    font-size: 16px !important;
+    z-index: 4;
+}
+/* النجاح والرفض يُلوّنان الصفّ كله بجملة واحدة: لا نسخة ولا مسرح */
+html.royal-login .m-lk-shell[data-state="ok"] .m-otp b { border-color: var(--lk-ok); color: var(--lk-ok); background: color-mix(in srgb, var(--lk-ok) 12%, var(--lk-fill)); }
+html.royal-login .m-lk-shell[data-state="bad"] .m-otp b { border-color: var(--lk-bad); color: var(--lk-bad); background: color-mix(in srgb, var(--lk-bad) 10%, var(--lk-fill)); }
+html.royal-login .m-lk-shell[data-state="bad"] .m-otp { animation: mLkShake 320ms var(--lk-ease) both; }
+html.royal-login .m-lk-shell[data-state="ok"] .m-otp-glide,
+html.royal-login .m-lk-shell[data-state="bad"] .m-otp-glide { opacity: 0; }
+@keyframes mLkShake {
+    0%, 100% { transform: translate3d(0,0,0); }
+    18% { transform: translate3d(-7px,0,0); }
+    38% { transform: translate3d(6px,0,0); }
+    60% { transform: translate3d(-4px,0,0); }
+    80% { transform: translate3d(2px,0,0); }
+}
+
+/* ============================ اللوحة ============================ */
+html.royal-login .m-pad {
+    position: relative;
+    z-index: 1;
+    direction: ltr;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 9px;
+    width: 100%;
+    max-width: 272px;
+    margin: 14px auto 0;
+}
+html.royal-login .m-pad button {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: clamp(43px, 6.1vh, 52px);
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--lk-hair);
+    border-radius: var(--lk-radius-cell);
+    font-family: var(--lk-num);
+    font-size: 23px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    color: var(--lk-text);
+    background: var(--lk-fill);
+    box-shadow: inset 0 1px 0 var(--lk-hair);
+    -webkit-tap-highlight-color: transparent;
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+    cursor: pointer;
+    transition: background-color .16s ease, border-color .16s ease, color .16s ease, opacity .2s ease;
+}
+html.royal-login .m-pad button > span {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+}
+html.royal-login .m-pad button.on {
+    border-color: var(--lk-accent);
+    background: var(--lk-fill-on);
+    color: var(--lk-accent-2);
+}
+html.royal-login .m-pad button.fn { font-size: 13px; color: var(--lk-muted); }
+html.royal-login .m-pad button.fn svg { width: 23px; height: 23px; display: block; }
+html.royal-login .m-pad button[data-k="0"] { grid-column: 2; }
+html.royal-login .m-pad button[data-k="del"] { grid-column: 3; }
+html.royal-login .m-pad button[data-k="hint"] { grid-column: 1; }
+html.royal-login .m-pad button.bulb { color: color-mix(in srgb, var(--lk-warn) 34%, var(--lk-muted)); border-color: var(--lk-hair); }
+html.royal-login .m-pad button.bulb.lit { color: var(--lk-warn); border-color: color-mix(in srgb, var(--lk-warn) 45%, transparent); }
+html.royal-login .m-pad button.bulb.on { color: var(--lk-warn); border-color: var(--lk-warn); background: color-mix(in srgb, var(--lk-warn) 14%, var(--lk-fill)); }
+html.royal-login .m-pad .m-bulb-flare {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(58% 58% at 50% 40%, var(--lk-warn), transparent 76%);
+}
+/* الانتظار يُطفئ الأرقام وحدها: لا نقر يضيع ولا لوحة تلمع بلا معنى */
+html.royal-login .m-pad.cooling button:not(.bulb) { opacity: .34; }
+html.royal-login .m-pad.cooling button.bulb:not(.lit) { opacity: .5; }
+
+/* فقاعة التلميح تقف فوق مربّعات الرقم — الممرّ تحتها للعدّاد وحده */
+html.royal-login .m-lk-tip {
+    position: absolute;
+    bottom: calc(100% + 13px);
+    left: 50%;
+    z-index: 6;
+    direction: rtl;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: 100%;
+    padding: 10px 18px 11px;
+    border-radius: var(--lk-radius-cell);
+    border: 1px solid color-mix(in srgb, var(--lk-warn) 42%, transparent);
+    background: color-mix(in srgb, var(--lk-warn) 12%, var(--lk-card-bg));
+    box-shadow: var(--lk-rim);
+    color: var(--lk-warn);
+    font-size: 19px;
+    line-height: 1.25;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    overflow: hidden;
+    transform: translate3d(-50%, 8px, 0) scale(.94);
+    transition: opacity .2s ease, transform .3s var(--lk-ease-out);
+}
+html.royal-login .m-lk-tip.on { opacity: 1; transform: translate3d(-50%, 0, 0) scale(1); }
+html.royal-login .m-lk-tip strong { font-weight: 800; }
+html.royal-login .m-lk-tip .m-lk-tip-tag {
+    font-size: 13px;
+    font-weight: 800;
+    padding: 4px 11px 5px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--lk-warn) 16%, transparent);
+    border: 1px solid color-mix(in srgb, var(--lk-warn) 30%, transparent);
+}
+/* لا نصّ خلف الفقاعة: الشرح يَنطفئ وهي ظاهرة */
+html.royal-login .m-lk-card.tip-live .m-lk-sub { opacity: 0; }
+
+/* ============================ الأزرار ============================ */
+html.royal-login .m-lk-card .modal-actions {
+    display: flex;
+    justify-content: center;
+    width: 100%;
+    margin-top: 14px;
+    padding: 0 !important;
+    position: static !important;
+    background: none !important;
+}
+html.royal-login .m-lk-card .modal-actions .btn-confirm {
+    position: relative;
+    flex: 0 0 auto;
+    width: min(100%, 200px);
+    min-height: 46px;
+    margin: 0;
+    padding: 0 16px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--lk-hair) !important;
+    border-radius: var(--lk-radius-cell) !important;
+    font-family: inherit;
+    font-size: 14.5px;
+    font-weight: 800;
+    letter-spacing: .3px;
+    color: var(--lk-on-accent) !important;
+    background-image: var(--lk-flow) !important;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.28), var(--lk-lift-btn, var(--lk-lift)) !important;
+    text-shadow: none !important;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+    cursor: pointer;
+    transition: filter .18s ease, opacity .2s ease, transform .18s var(--lk-ease-out);
+}
+html.royal-login .m-lk-card .modal-actions .btn-confirm > span { position: relative; z-index: 2; }
+html.royal-login .m-lk-card .modal-actions .btn-confirm.armed { filter: brightness(1.06); }
+html.royal-login .m-lk-card .modal-actions .btn-confirm:active { transform: scale(.965); }
+html.royal-login .m-lk-card .modal-actions button:disabled { opacity: .5; }
+html.royal-login .m-lk-card .modal-actions .btn-confirm.cool { filter: saturate(.5) brightness(.9); }
+html.royal-login .m-lk-cool-bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 3px;
+    z-index: 2;
+    pointer-events: none;
+    transform-origin: right center;
+    background: rgba(255,255,255,.78);
+}
+html.royal-login .m-lk-shell[data-state="wait"] .m-pad,
+html.royal-login .m-lk-shell[data-state="wait"] .m-otp { opacity: .7; }
+html.royal-login .m-lk-shell[data-state="wait"] .m-lk-card .modal-actions .btn-confirm,
+html.royal-login .m-lk-shell[data-state="ok"] .m-lk-card .modal-actions .btn-confirm,
+html.royal-login .m-lk-shell[data-state="bad"] .m-lk-card .modal-actions .btn-confirm { display: none; }
+
+/* ============================ المقاسات ============================ */
+@media (max-height: 700px) {
+    html.royal-login .m-lk-shell { width: min(90vw, 344px); }
+    html.royal-login .m-lk-card { padding: 13px 18px 13px; }
+    html.royal-login .m-lk-chip { width: 36px; height: 36px; margin-bottom: 5px; }
+    html.royal-login .m-lk-chip svg { width: 19px; height: 19px; }
+    html.royal-login .m-lk-card .modal-title { font-size: 19px !important; margin-bottom: 12px !important; }
+    html.royal-login .m-lk-sub { display: none; }
+    html.royal-login .m-otp { grid-template-columns: repeat(4, minmax(0, 50px)); gap: 10px; }
+    html.royal-login .m-otp-glide { width: calc((100% - 30px) / 4); transform: translate3d(calc(var(--lk-i, 0) * (100% + 10px)), 0, 0); }
+    html.royal-login .m-otp b { min-height: 50px; font-size: 23px; }
+    html.royal-login .m-pad { gap: 7px; margin-top: 11px; max-width: 252px; }
+    html.royal-login .m-pad button { height: 40px; font-size: 20px; }
+    html.royal-login .m-lk-tip { font-size: 16px; padding: 7px 13px 8px; bottom: calc(100% + 9px); }
+    html.royal-login .m-lk-card .modal-actions { margin-top: 10px; }
+    html.royal-login .m-lk-card .modal-actions .btn-confirm { min-height: 40px; width: min(100%, 184px); }
+    html.royal-login .m-lk-hint { margin-top: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+    html.royal-login .m-arc,
+    html.royal-login .m-otp-caret,
+    html.royal-login .m-otp b.pa::after,
+    html.royal-login .m-otp b.pb::after,
+    html.royal-login .m-otp b.pa u,
+    html.royal-login .m-otp b.pb u,
+    html.royal-login .m-lk-shell[data-state="bad"] .m-otp { animation: none !important; }
+    html.royal-login .m-lk-shell.entering,
+    html.royal-login .m-lk-shell.entering .m-lk-card > * { animation: none !important; }
+    html.royal-login #modal-admin-login.m-lock-screen,
+    html.royal-login .m-otp-glide { transition: none; }
+}

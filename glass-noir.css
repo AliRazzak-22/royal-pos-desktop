@@ -1,39 +1,37 @@
-/* Noir uses flat glass and one shared blur; gold remains independent. */
 
-/* =====================================================================
-   1) الرموز — زجاج مسطح وضبابية موحّدة
-   ===================================================================== */
+
+
 html[data-theme="noir"] {
     --noir-bg-image: none;
 
-    /* الزجاج المدخّن (أسود نقي شفاف) — لوح أسود موحّد لا تدرّج */
+
     --g-smoke:   rgba(8, 11, 16, .32);
     --g-smoke-2: rgba(6, 9, 13, .56);
     --g-smoke-3: rgba(255, 255, 255, .10);
 
-    /* الزجاج الحليبي (أبيض نقي شفاف) — لوح أبيض موحّد لا تدرّج */
+
     --g-frost:   rgba(255, 255, 255, .52);
     --g-frost-2: rgba(255, 255, 255, .56);
     --g-frost-3: rgba(255, 255, 255, .40);
     --g-emerald: rgba(4, 76, 48, .72);
     --g-ruby: rgba(120, 12, 30, .70);
     --g-ice: rgba(14, 57, 106, .66);
-    /* لا تدرّج أبيض→أسود: الأسطح موحّدة، واللمعة مجرد خط حافة علوي */
+
     --g-sheen:   none;
     --g-sheen-d: none;
 
-    /* الأحبار */
+
     --g-ink:   #f3f8fc;
     --g-ink-2: #dbe4ec;
     --g-ink-3: #0b1014;
     --g-ink-4: #101820;
 
-    /* الحواف واللمع — حادة لتعريف اللوح بوضوح */
+
     --e-hi: rgba(255, 255, 255, .65);
     --e-md: rgba(255, 255, 255, .38);
     --e-lo: rgba(255, 255, 255, .18);
 
-    /* انكسار الضوء على حواف اللوح الأربع (زجاج أبيض / زجاج مدخّن) */
+
     --edge-w: inset 0 1px 0 rgba(255, 255, 255, .85), inset 0 -1px 0 rgba(255, 255, 255, .25), inset 1px 0 0 rgba(255, 255, 255, .35), inset -1px 0 0 rgba(255, 255, 255, .35);
     --edge-d: inset 0 1px 0 rgba(255, 255, 255, .45), inset 0 -1px 0 rgba(255, 255, 255, .12), inset 1px 0 0 rgba(255, 255, 255, .18), inset -1px 0 0 rgba(255, 255, 255, .18);
 
@@ -47,12 +45,12 @@ html[data-theme="noir"] {
 
     --g-blur: blur(4px) saturate(135%);
 
-    /* ألوان الإشارة: نسخة فاتحة للمدخّن، ونسخة داكنة كثيفة (jewel-black) للحليبي */
+
     --ok-l: #d9ffee;   --ok-d: #031c12;
     --bad-l: #ffe3e5;  --bad-d: #2b040c;
     --cool-l: #dcecff; --cool-d: #0c2440;
 
-    /* الرموز الدلالية — قيمها الافتراضية = سياق المدخّن (سطح الصفحة) */
+
     --gold: var(--g-ink);
     --gold-gradient: var(--g-frost);
     --black-bg: #080b0f;
@@ -65,11 +63,9 @@ html[data-theme="noir"] {
     --info: var(--cool-l);
 }
 
-/* =====================================================================
-   1b) سياق الحبر — كل سطح زجاجي يُعيد تعريف الرموز داخله
-   ===================================================================== */
 
-/* الأسطح الحليبية: حبر داكن وألوان دلالية داكنة */
+
+
 html[data-theme="noir"] .item-cell,
 html[data-theme="noir"] .modal-content,
 html[data-theme="noir"] .hamburger-dropdown,
@@ -96,7 +92,7 @@ html[data-theme="noir"] .note-input {
     --light-gray: rgba(11, 16, 20, .18);
 }
 
-/* الأسطح المدخّنة (ومنها زر البيع الملوّن): أحبار فاتحة */
+
 html[data-theme="noir"] .btn-cash,
 html[data-theme="noir"] .view-invoice-details,
 html[data-theme="noir"] .icon-picker-grid,
@@ -126,9 +122,7 @@ html[data-theme="noir"] .btn-iron-only {
     --info: var(--cool-l);
 }
 
-/* =====================================================================
-   2) الخلفية: صورة المستخدم خلف حجاب دخاني خفيف، والطبقات تُضبب قليلاً
-   ===================================================================== */
+
 html[data-theme="noir"] body {
     background-color: #070a0d;
     background-image: none;
@@ -137,10 +131,24 @@ html[data-theme="noir"] body {
 html[data-theme="noir"] body::before {
     content: "";
     position: fixed;
-    inset: 0;
+    inset: -16px;
     z-index: -2;
     background: var(--noir-bg-image) center 42% / cover no-repeat;
+
+    filter: var(--g-blur);
     pointer-events: none;
+}
+
+html[data-theme="noir"] #pos-screen .top-bar,
+html[data-theme="noir"] #pos-screen .cart-section,
+html[data-theme="noir"] #pos-screen .cart-footer,
+html[data-theme="noir"] #pos-screen .items-section-container,
+html[data-theme="noir"] #pos-screen .items-header,
+html[data-theme="noir"] #main-screen .login-circle,
+html[data-theme="noir"] .admin-sidebar,
+html[data-theme="noir"] .admin-content {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
 }
 html[data-theme="noir"] body::after {
     content: "";
@@ -151,7 +159,7 @@ html[data-theme="noir"] body::after {
     pointer-events: none;
 }
 
-/* نص يطفو على الخلفية بلا لوح: هالة دخانية تحفظ مقروئيته فوق صورة شديدة البياض */
+
 html[data-theme="noir"] .admin-control-panel > h2,
 html[data-theme="noir"] .admin-section > h2,
 html[data-theme="noir"] .admin-section > h3,
@@ -159,18 +167,25 @@ html[data-theme="noir"] .admin-section > h4 {
     text-shadow: 0 1px 2px rgba(0, 0, 0, .95), 0 0 16px rgba(0, 0, 0, .72), 0 0 34px rgba(0, 0, 0, .5);
 }
 
-/* =====================================================================
-   3) الإقلاع والقفل
-   ===================================================================== */
+
 html[data-theme="noir"] #loading-screen,
+html[data-theme="noir"] #tx-lock-screen {
+    color: var(--g-ink);
+}
+html[data-theme="noir"] #loading-screen {
+    background-color: rgba(6, 9, 12, .82);
+    background-image:
+        radial-gradient(circle at 50% 34%, rgba(16,185,129,.18), transparent 34%),
+        radial-gradient(circle at 18% 82%, rgba(59,130,246,.18), transparent 32%),
+        radial-gradient(circle at 84% 18%, rgba(139,92,246,.16), transparent 30%),
+        linear-gradient(145deg, rgba(15,23,42,.94), rgba(2,6,23,.97)) !important;
+    backdrop-filter: var(--g-blur);
+    -webkit-backdrop-filter: var(--g-blur);
+}
 html[data-theme="noir"] #tx-lock-screen {
     background-image: none !important;
     backdrop-filter: var(--g-blur);
     -webkit-backdrop-filter: var(--g-blur);
-    color: var(--g-ink);
-}
-html[data-theme="noir"] #loading-screen { background-color: rgba(6, 9, 12, .60); }
-html[data-theme="noir"] #tx-lock-screen {
     background-color: rgba(6, 9, 12, .62) !important;
     --gold: var(--g-ink);
     --text-white: var(--g-ink);
@@ -179,11 +194,15 @@ html[data-theme="noir"] #tx-lock-screen {
     --green-success: var(--ok-l);
     --info: var(--cool-l);
 }
-html[data-theme="noir"] #loading-screen h2 { color: var(--g-ink); }
-html[data-theme="noir"] .loading-icon {
-    color: var(--g-ink);
-    filter: drop-shadow(0 0 18px rgba(255, 255, 255, .35));
-}
+html[data-theme="noir"] #loading-screen h2,
+html[data-theme="noir"] .splash-brand { color: var(--g-ink); }
+html[data-theme="noir"] .splash-tagline,
+html[data-theme="noir"] .splash-status { color: var(--g-ink-2); }
+html[data-theme="noir"] .splash-ring { border-color: rgba(110,231,183,.42); box-shadow: inset 0 0 28px rgba(16,185,129,.10), 0 0 38px rgba(59,130,246,.14); }
+html[data-theme="noir"] .splash-ring::after { border-color: rgba(147,197,253,.24); }
+html[data-theme="noir"] .loading-icon { color: #f8fafc; filter: drop-shadow(0 0 20px rgba(110,231,183,.42)); }
+html[data-theme="noir"] .splash-refresh { color: #dbeafe; border-color: rgba(147,197,253,.32); background: rgba(59,130,246,.10); }
+html[data-theme="noir"] .splash-refresh:hover { background: rgba(59,130,246,.20); border-color: rgba(147,197,253,.62); }
 html[data-theme="noir"] #main-screen,
 html[data-theme="noir"] #admin-screen,
 html[data-theme="noir"] .admin-layout {
@@ -207,9 +226,7 @@ html[data-theme="noir"] .login-circle:hover {
 }
 html[data-theme="noir"] .login-circle:hover i { color: var(--g-ink-3); }
 
-/* =====================================================================
-   4) الهيكل المدخّن: الأشرطة والشريط الجانبي والرؤوس — ضبابية موحّدة
-   ===================================================================== */
+
 html[data-theme="noir"] .top-bar {
     background: rgba(10, 14, 18, .52);
     backdrop-filter: var(--g-blur);
@@ -264,17 +281,20 @@ html[data-theme="noir"] .cart-footer {
 html[data-theme="noir"] .cart-table-wrapper { color: var(--g-ink); }
 
 html[data-theme="noir"] .admin-sidebar {
-    background: var(--g-smoke-2);
+    background:
+        radial-gradient(circle at 20% 0%, rgba(59,130,246,.16), transparent 34%),
+        radial-gradient(circle at 90% 88%, rgba(139,92,246,.14), transparent 38%),
+        linear-gradient(180deg, rgba(15,23,42,.92), rgba(2,6,23,.95));
     backdrop-filter: var(--g-blur);
     -webkit-backdrop-filter: var(--g-blur);
-    border-left: 1px solid var(--e-md);
-    box-shadow: var(--edge-d);
+    border-left: 1px solid rgba(147,197,253,.34);
+    box-shadow: var(--edge-d), -12px 0 40px rgba(2,6,23,.22);
     color: var(--g-ink);
 }
 html[data-theme="noir"] .admin-sidebar-logo {
-    color: var(--g-ink);
-    border-bottom: 1px solid var(--e-lo);
-    text-shadow: 0 0 20px rgba(255, 255, 255, .22);
+    color: #f8fafc;
+    border-bottom: 1px solid rgba(147,197,253,.20);
+    text-shadow: 0 0 22px rgba(59,130,246,.28);
 }
 html[data-theme="noir"] .admin-nav-btn {
     background: transparent;
@@ -283,42 +303,57 @@ html[data-theme="noir"] .admin-nav-btn {
 }
 html[data-theme="noir"] .admin-nav-btn i { color: var(--g-ink-2); }
 html[data-theme="noir"] .admin-nav-btn:hover {
-    background: var(--g-smoke-3);
-    color: var(--g-ink);
-    border-right-color: var(--e-md);
+    background: linear-gradient(135deg, rgba(219,234,254,.82), rgba(224,242,254,.68));
+    color: var(--g-ink-3);
+    border-right-color: #1d4ed8;
+    --gold: var(--g-ink-3);
+    --text-white: var(--g-ink-3);
+    --text-gray: var(--g-ink-4);
 }
+html[data-theme="noir"] .admin-nav-btn:hover i { color: var(--g-ink-3); }
 html[data-theme="noir"] .admin-nav-btn.active {
-    background: var(--g-frost);
+    background: linear-gradient(135deg, rgba(219,234,254,.92), rgba(209,250,229,.80));
     backdrop-filter: var(--g-blur);
     -webkit-backdrop-filter: var(--g-blur);
     color: var(--g-ink-3);
-    border-right-color: var(--g-ink-3);
-    box-shadow: var(--edge-w), var(--lift-sm);
+    border-right-color: #0f766e;
+    box-shadow: var(--edge-w), var(--lift-sm), 0 0 24px rgba(59,130,246,.16);
     font-weight: 800;
     --gold: var(--g-ink-3);
     --text-white: var(--g-ink-3);
     --text-gray: var(--g-ink-4);
 }
 html[data-theme="noir"] .admin-nav-btn.active i { color: var(--g-ink-3); }
-/* لوح المحتوى الإداري: زجاج مدخّن خفيف بلا لمعة حتى لا يتأثر النص الصغير */
+
 html[data-theme="noir"] .admin-content {
-    background: rgba(8, 11, 16, .48);
+    background:
+        radial-gradient(circle at 0% 0%, rgba(59,130,246,.10), transparent 32%),
+        radial-gradient(circle at 100% 100%, rgba(139,92,246,.08), transparent 34%),
+        rgba(8, 11, 16, .50);
     backdrop-filter: var(--g-blur);
     -webkit-backdrop-filter: var(--g-blur);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22);
+    box-shadow: inset 0 1px 0 rgba(147,197,253,.22);
     color: var(--g-ink);
 }
-html[data-theme="noir"] .admin-control-panel { color: var(--g-ink); }
+html[data-theme="noir"] .admin-control-panel { color: var(--g-ink); border-color: rgba(147,197,253,.22); background: linear-gradient(135deg, rgba(59,130,246,.08), rgba(139,92,246,.05)); }
 html[data-theme="noir"] .admin-content h2,
 html[data-theme="noir"] .admin-content h3,
 html[data-theme="noir"] .admin-content h4 { color: var(--g-ink); }
 html[data-theme="noir"] .admin-content p,
 html[data-theme="noir"] .admin-content label,
 html[data-theme="noir"] .admin-content li { color: var(--g-ink-2); }
+html[data-theme="noir"] .window-control {
+    background: rgba(15,23,42,.62);
+    border-color: rgba(147,197,253,.28);
+    color: #eff6ff;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 8px 22px rgba(2,6,23,.28);
+}
+html[data-theme="noir"] .window-control:hover { color: #bfdbfe; border-color: rgba(147,197,253,.58); background: rgba(59,130,246,.18); }
+html[data-theme="noir"] .window-control-close:hover { color: #ffe4e6; border-color: rgba(244,63,94,.58); background: rgba(244,63,94,.18); }
+html[data-theme="noir"] .admin-subscription-toolbar { border-color: rgba(147,197,253,.22); background: linear-gradient(135deg, rgba(59,130,246,.07), rgba(139,92,246,.05)); }
+html[data-theme="noir"] .admin-subscription-toolbar select { background: rgba(15,23,42,.82); border-color: rgba(147,197,253,.24); color: var(--g-ink); }
 
-/* =====================================================================
-   5) المحتوى: النوافذ حليبية، البطاقات مدخّنة شفافة، القوائم والصفوف
-   ===================================================================== */
+
 html[data-theme="noir"] .modal-overlay {
     background: rgba(4, 6, 9, .18);
     backdrop-filter: var(--g-blur);
@@ -333,8 +368,7 @@ html[data-theme="noir"] .modal-content {
     box-shadow: var(--lift-lg), var(--edge-w);
     color: var(--g-ink-3);
 }
-/* لا نُلوّن أحفاد النافذة بقيمة مصمتة: نستعمل الرمز السياقي فيُرثى صحيحاً
-   عبر الآبار المدخّنة داخل الزجاج الحليبي (التبادل الهندسي). */
+
 html[data-theme="noir"] .modal-content,
 html[data-theme="noir"] .modal-content h1,
 html[data-theme="noir"] .modal-content h2,
@@ -366,7 +400,7 @@ html[data-theme="noir"] .hamburger-item:hover {
 }
 html[data-theme="noir"] .hamburger-item:hover i { color: var(--g-ink); }
 
-/* بطاقات القطع: زجاج حليبي مسطح بحواف واضحة */
+
 html[data-theme="noir"] .item-cell {
     background: var(--g-frost);
     backdrop-filter: var(--g-blur);
@@ -377,14 +411,19 @@ html[data-theme="noir"] .item-cell {
     color: var(--g-ink-3);
 }
 html[data-theme="noir"] .item-cell:hover {
-    background: var(--g-frost-2);
-    border-color: rgba(255, 255, 255, .85);
-    box-shadow: var(--lift-md), var(--edge-w), 0 0 0 1px rgba(255, 255, 255, .40), 0 0 26px rgba(255, 255, 255, .28);
+    background: var(--g-smoke-2);
+    border-color: var(--e-hi);
+    box-shadow: var(--lift-md), var(--edge-d), 0 0 26px rgba(255, 255, 255, .16);
     transform: translateY(-4px);
+    color: var(--g-ink);
+    --gold: var(--g-ink);
+    --text-white: var(--g-ink);
+    --text-gray: var(--g-ink-2);
 }
 html[data-theme="noir"] .item-icon { color: var(--g-ink-4); }
-html[data-theme="noir"] .item-cell:hover .item-icon { color: var(--g-ink-3); }
+html[data-theme="noir"] .item-cell:hover .item-icon { color: var(--g-ink); }
 html[data-theme="noir"] .item-name { color: var(--g-ink-3); }
+html[data-theme="noir"] .item-cell:hover .item-name { color: var(--g-ink); }
 
 html[data-theme="noir"] .stat-card {
     background: var(--g-frost);
@@ -405,6 +444,44 @@ html[data-theme="noir"] .stat-icon { color: var(--g-ink-3); }
 html[data-theme="noir"] .stat-title { color: var(--g-ink-4); }
 html[data-theme="noir"] .stat-value { color: var(--g-ink-3); }
 html[data-theme="noir"] .stat-value.profit { color: var(--ok-d); }
+
+html.is-desktop[data-theme="noir"] .financial-hero {
+    background:
+        radial-gradient(circle at 8% 0%, rgba(16,185,129,.24), transparent 42%),
+        radial-gradient(circle at 92% 0%, rgba(59,130,246,.22), transparent 46%),
+        radial-gradient(circle at 50% 120%, rgba(139,92,246,.18), transparent 55%),
+        linear-gradient(135deg, rgba(15,23,42,.90), var(--g-smoke-2) 70%);
+    border-color: rgba(147,197,253,.38);
+    box-shadow: var(--lift-lg), var(--edge-w), 0 0 44px rgba(59,130,246,.10);
+}
+html.is-desktop[data-theme="noir"] .financial-hero::after { border-color: rgba(147,197,253,.22); box-shadow: 0 0 0 28px rgba(59,130,246,.035), 0 0 0 56px rgba(139,92,246,.02); }
+html.is-desktop[data-theme="noir"] .financial-hero-label { color: #dbeafe; }
+html.is-desktop[data-theme="noir"] .financial-hero-value { color: #ecfdf5; text-shadow: 0 0 32px rgba(16,185,129,.28); }
+html.is-desktop[data-theme="noir"] .financial-hero-value.is-negative { color: #ffe4e6; text-shadow: 0 0 32px rgba(244,63,94,.30); }
+html.is-desktop[data-theme="noir"] .financial-hero-formula { color: var(--g-ink-2); }
+html.is-desktop[data-theme="noir"] .financial-period { border-color: rgba(147,197,253,.30); background: rgba(59,130,246,.12); color: #dbeafe; }
+html.is-desktop[data-theme="noir"] .financial-mini { border-color: rgba(147,197,253,.24); background: linear-gradient(135deg, rgba(59,130,246,.18), rgba(30,64,175,.10)); box-shadow: inset 0 1px 0 rgba(255,255,255,.10); }
+html.is-desktop[data-theme="noir"] .financial-mini:nth-child(2) { border-color: rgba(167,139,250,.26); background: linear-gradient(135deg, rgba(139,92,246,.18), rgba(76,29,149,.10)); }
+html.is-desktop[data-theme="noir"] .financial-mini span { color: rgba(239,246,255,.82); }
+html.is-desktop[data-theme="noir"] .financial-mini strong { color: #eff6ff; }
+html.is-desktop[data-theme="noir"] .financial-mini:nth-child(2) strong { color: #f3e8ff; }
+html.is-desktop[data-theme="noir"] .financial-card { background: var(--g-frost); border-color: var(--e-hi); box-shadow: var(--lift-sm), var(--edge-w); }
+html.is-desktop[data-theme="noir"] .financial-card.cash { --metric-accent: #047857; --metric-rgb: 5,150,105; background: linear-gradient(135deg, rgba(209,250,229,.88), rgba(236,253,245,.62)); border-color: rgba(16,185,129,.38); color: #064e3b; }
+html.is-desktop[data-theme="noir"] .financial-card.electronic { --metric-accent: #1d4ed8; --metric-rgb: 59,130,246; background: linear-gradient(135deg, rgba(219,234,254,.90), rgba(239,246,255,.64)); border-color: rgba(59,130,246,.38); color: #172554; }
+html.is-desktop[data-theme="noir"] .financial-card.expenses { --metric-accent: #be123c; --metric-rgb: 244,63,94; background: linear-gradient(135deg, rgba(255,228,230,.88), rgba(255,241,242,.64)); border-color: rgba(244,63,94,.34); color: #4c0519; }
+html.is-desktop[data-theme="noir"] .financial-card:not(.expenses):hover { border-color: rgba(255,255,255,.92); box-shadow: var(--lift-md), var(--edge-w); }
+html.is-desktop[data-theme="noir"] .financial-card.cash:hover { background: linear-gradient(135deg, rgba(209,250,229,.96), rgba(236,253,245,.78)); }
+html.is-desktop[data-theme="noir"] .financial-card.electronic:hover { background: linear-gradient(135deg, rgba(219,234,254,.96), rgba(239,246,255,.80)); }
+html.is-desktop[data-theme="noir"] .financial-card.expenses:hover { background: linear-gradient(135deg, rgba(255,228,230,.96), rgba(255,241,242,.80)); }
+html.is-desktop[data-theme="noir"] .financial-icon { background: rgba(255,255,255,.34); border-color: rgba(var(--metric-rgb), .30); }
+html.is-desktop[data-theme="noir"] .admin-table-card { border-color: rgba(147,197,253,.24); background: linear-gradient(135deg, rgba(59,130,246,.06), rgba(139,92,246,.04)); box-shadow: var(--lift-sm); }
+html.is-desktop[data-theme="noir"] .admin-daily-table td { border-color: var(--e-lo); background: rgba(255,255,255,.045); }
+html.is-desktop[data-theme="noir"] .admin-daily-table tbody tr.interactive-row:hover td { background: rgba(147,197,253,.12); border-color: rgba(147,197,253,.30); }
+html.is-desktop[data-theme="noir"] .admin-drill-table th { background: rgba(15,23,42,.97); color: #dbeafe; }
+html.is-desktop[data-theme="noir"] .admin-drill-table td { border-color: var(--e-lo); }
+html.is-desktop[data-theme="noir"] .drill-detail-info { border-color: rgba(147,197,253,.26); background: linear-gradient(135deg, rgba(59,130,246,.10), rgba(139,92,246,.06)); }
+html.is-desktop[data-theme="noir"] .drill-detail-grid > div { border-color: rgba(147,197,253,.16); background: rgba(255,255,255,.04); }
+html.is-desktop[data-theme="noir"] .drill-detail-grid strong { color: var(--g-ink); }
 
 html[data-theme="noir"] .cart-summary-box {
     background: var(--g-frost);
@@ -430,7 +507,7 @@ html[data-theme="noir"] #cart-total-wrapper {
 html[data-theme="noir"] .animated-amount.bump { color: var(--ok-d); }
 html[data-theme="noir"] .animated-amount.drop { color: var(--bad-d); }
 
-/* آبار داكنة داخل الزجاج الحليبي — التبادل الهندسي بين الطبقتين */
+
 html[data-theme="noir"] .view-invoice-details,
 html[data-theme="noir"] .icon-picker-grid {
     background: var(--g-smoke-2);
@@ -471,7 +548,7 @@ html[data-theme="noir"] .autocomplete-item:hover {
 }
 html[data-theme="noir"] .autocomplete-item:hover span { color: var(--g-ink-2); }
 
-/* الأسطح مسطحة بلا زخارف خلفية */
+
 html[data-theme="noir"] .top-bar,
 html[data-theme="noir"] .items-header,
 html[data-theme="noir"] .cart-footer,
@@ -489,7 +566,7 @@ html[data-theme="noir"] .package-card {
     background-image: var(--g-sheen);
 }
 
-/* نوافذ السلطة والحسم — زجاج أسود مدخّن: الخزنة، بوابات الدخول، التأكيد والحذف. */
+
 html[data-theme="noir"] #modal-partner-tx .modal-content,
 html[data-theme="noir"] #modal-admin-login .modal-content,
 html[data-theme="noir"] #modal-custom-confirm .modal-content,
@@ -549,9 +626,7 @@ html[data-theme="noir"] #modal-partner-tx #tx-lock-screen {
     --info: var(--cool-d);
 }
 
-/* =====================================================================
-   6) الجداول: رأس مدخّن وصفوف حليبية تطفو فوقه
-   ===================================================================== */
+
 html[data-theme="noir"] .cart-table thead,
 html[data-theme="noir"] .invoices-table thead { background: transparent; }
 html[data-theme="noir"] .cart-table thead tr,
@@ -593,10 +668,10 @@ html[data-theme="noir"] .cart-table td,
 html[data-theme="noir"] .invoices-table td { color: var(--g-ink-3); }
 html[data-theme="noir"] .invoices-table { border-collapse: collapse; }
 html[data-theme="noir"] .invoices-list-modal { color: var(--g-ink-3); }
-html[data-theme="noir"] .action-icon { color: var(--g-ink-4); }
-html[data-theme="noir"] .action-icon:hover { color: var(--g-ink-3); }
+html[data-theme="noir"] .action-icon { color: var(--g-ink-4); border-radius: 6px; }
+html[data-theme="noir"] .action-icon:hover { color: var(--g-ink) !important; background: var(--g-smoke-2); box-shadow: 0 0 0 5px var(--g-smoke-2); }
 
-/* شارات داكنة تطفو فوق الصفوف الحليبية */
+
 html[data-theme="noir"] .cart-table .service-type,
 html[data-theme="noir"] .log-type,
 html[data-theme="noir"] .srv-wash-iron,
@@ -637,12 +712,10 @@ html[data-theme="noir"] .qty-btn:hover {
     color: var(--g-ink-3);
     border-color: rgba(255, 255, 255, .9);
 }
-html[data-theme="noir"] .delete-btn { color: var(--bad-d); background: transparent; }
-html[data-theme="noir"] .delete-btn:hover { color: #35060f; }
+html[data-theme="noir"] .delete-btn { color: var(--bad-d); background: transparent; border-radius: 6px; }
+html[data-theme="noir"] .delete-btn:hover { color: #ffe3e5; background: var(--g-ruby); box-shadow: 0 0 0 4px var(--g-ruby); }
 
-/* =====================================================================
-   7) الأزرار: زجاج بلّوري — أبيض للفعّال، مدخّن للثانوي، ملوّن للبيع
-   ===================================================================== */
+
 html[data-theme="noir"] .btn {
     backdrop-filter: var(--g-blur);
     -webkit-backdrop-filter: var(--g-blur);
@@ -650,7 +723,7 @@ html[data-theme="noir"] .btn {
     border-radius: var(--r-sm);
     box-shadow: var(--lift-sm), var(--edge-w);
 }
-/* تأكيد / حفظ: زجاج أبيض بلّوري بحبر داكن */
+
 html[data-theme="noir"] .btn-confirm,
 html[data-theme="noir"] .btn-save {
     background-color: var(--g-frost) !important;
@@ -673,18 +746,19 @@ html[data-theme="noir"] .btn-confirm:hover i,
 html[data-theme="noir"] .btn-save:hover i { color: inherit !important; }
 html[data-theme="noir"] .btn-confirm:hover,
 html[data-theme="noir"] .btn-save:hover {
-    background-color: var(--g-frost-2) !important;
+    background-color: var(--g-smoke-2) !important;
     background-image: none !important;
-    color: var(--g-ink-3) !important;
-    --gold: var(--g-ink-3);
-    --text-white: var(--g-ink-3);
-    --text-gray: var(--g-ink-4);
-    --red-danger: var(--bad-d);
-    --green-success: var(--ok-d);
-    --info: var(--cool-d);
+    color: var(--g-ink) !important;
+    border-color: var(--e-hi);
+    --gold: var(--g-ink);
+    --text-white: var(--g-ink);
+    --text-gray: var(--g-ink-2);
+    --red-danger: var(--bad-l);
+    --green-success: var(--ok-l);
+    --info: var(--cool-l);
     transform: translateY(-2px);
 }
-/* بيع / نقدي: زجاج زمرّدي ملوّن بحواف انكسار وتوهّج — لا تعبئة مخفّفة */
+
 html[data-theme="noir"] .btn-cash {
     background-color: var(--g-emerald) !important;
     background-image: none !important;
@@ -702,12 +776,18 @@ html[data-theme="noir"] .btn-cash {
 }
 html[data-theme="noir"] .btn-cash i { color: #eafff5 !important; }
 html[data-theme="noir"] .btn-cash:hover {
-    background-color: rgba(4, 76, 48, .78) !important;
+    background-color: var(--g-frost-2) !important;
     background-image: none !important;
-    border-color: rgba(168, 247, 212, .8);
-    box-shadow: 0 14px 30px rgba(0, 0, 0, .46), inset 0 1px 0 rgba(255, 255, 255, .45), 0 0 28px rgba(92, 232, 168, .35);
+    color: #046c46 !important;
+    border-color: rgba(4, 120, 76, .55);
+    box-shadow: 0 14px 30px rgba(0, 0, 0, .30), var(--edge-w), 0 0 28px rgba(92, 232, 168, .30);
     transform: translateY(-2px);
+    --gold: #046c46;
+    --text-white: #046c46;
+    --text-gray: #0a5c3e;
+    --green-success: #046c46;
 }
+html[data-theme="noir"] .btn-cash:hover i { color: #046c46 !important; }
 html[data-theme="noir"] .btn-electronic,
 html[data-theme="noir"] .btn-cancel,
 html[data-theme="noir"] .btn-credit,
@@ -733,11 +813,21 @@ html[data-theme="noir"] .btn-royal-action i { color: var(--g-ink) !important; }
 html[data-theme="noir"] .btn-electronic:hover,
 html[data-theme="noir"] .btn-cancel:hover,
 html[data-theme="noir"] .btn-credit:hover {
-    background-color: rgba(6, 9, 13, .64) !important;
-    border-color: var(--e-hi);
-    color: #ffffff;
+    background-color: var(--g-frost-2) !important;
+    background-image: none !important;
+    border-color: rgba(255, 255, 255, .95);
+    color: var(--g-ink-3) !important;
     transform: translateY(-2px);
+    --gold: var(--g-ink-3);
+    --text-white: var(--g-ink-3);
+    --text-gray: var(--g-ink-4);
+    --red-danger: var(--bad-d);
+    --green-success: var(--ok-d);
+    --info: var(--cool-d);
 }
+html[data-theme="noir"] .btn-electronic:hover i,
+html[data-theme="noir"] .btn-cancel:hover i,
+html[data-theme="noir"] .btn-credit:hover i { color: var(--g-ink-3) !important; }
 html[data-theme="noir"] .top-bar-btn {
     background: rgba(8, 11, 16, .20);
     backdrop-filter: var(--g-blur);
@@ -776,7 +866,7 @@ html[data-theme="noir"] .btn-royal-action:hover {
     --text-gray: var(--g-ink-4);
 }
 html[data-theme="noir"] .btn-royal-action:hover i { color: var(--g-ink-3) !important; }
-/* زر البيع الرئيسي: زجاج زمرّدي موحّد اللون، شفاف يتوهّج — لا تدرّج */
+
 html[data-theme="noir"] #btn-main-checkout {
     background-color: rgba(4, 120, 76, .46) !important;
     background-image: none !important;
@@ -792,16 +882,18 @@ html[data-theme="noir"] #btn-main-checkout {
 }
 html[data-theme="noir"] #btn-main-checkout i { color: #eafff5 !important; }
 html[data-theme="noir"] #btn-main-checkout:hover {
-    background-color: rgba(4, 120, 76, .58) !important;
+    background-color: var(--g-frost-2) !important;
     background-image: none !important;
     background-size: 100% 100% !important;
-    color: #ffffff !important;
-    border-color: rgba(168, 247, 212, .85) !important;
-    box-shadow: 0 20px 44px rgba(0, 0, 0, .50), var(--edge-d), 0 0 40px rgba(92, 232, 168, .45) !important;
+    color: #046c46 !important;
+    border-color: rgba(4, 120, 76, .60) !important;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, .34), var(--edge-w), 0 0 40px rgba(92, 232, 168, .40) !important;
     animation: none !important;
+    --gold: #046c46;
+    --text-white: #046c46;
 }
-html[data-theme="noir"] #btn-main-checkout:hover i { color: #ffffff !important; }
-/* زر حفظ التعديل: زجاج أزرق جليدي بحواف وتوهّج */
+html[data-theme="noir"] #btn-main-checkout:hover i { color: #046c46 !important; }
+
 html[data-theme="noir"] #btn-save-edit {
     background-color: var(--g-ice) !important;
     background-image: none !important;
@@ -816,6 +908,18 @@ html[data-theme="noir"] #btn-save-edit {
     --info: var(--cool-l);
 }
 html[data-theme="noir"] #btn-save-edit i { color: #eaf4ff !important; }
+html[data-theme="noir"] #btn-save-edit:hover {
+    background-color: var(--g-frost-2) !important;
+    background-image: none !important;
+    color: #123f6e !important;
+    border-color: rgba(18, 63, 110, .55) !important;
+    box-shadow: var(--lift-md), var(--edge-w), 0 0 26px rgba(156, 201, 255, .35) !important;
+    transform: translateY(-2px);
+    --gold: #123f6e;
+    --text-white: #123f6e;
+    --info: #123f6e;
+}
+html[data-theme="noir"] #btn-save-edit:hover i { color: #123f6e !important; }
 
 html[data-theme="noir"] .service-select-btns .srv-btn {
     border-radius: var(--r-md);
@@ -830,13 +934,27 @@ html[data-theme="noir"] .btn-wash-iron {
     --text-white: var(--g-ink-3);
     --text-gray: var(--g-ink-4);
 }
-html[data-theme="noir"] .btn-wash-iron:hover { background: var(--g-frost-2); }
+html[data-theme="noir"] .btn-wash-iron:hover {
+    background: var(--g-smoke-2);
+    color: var(--g-ink);
+    border-color: var(--e-hi);
+    --gold: var(--g-ink);
+    --text-white: var(--g-ink);
+    --text-gray: var(--g-ink-2);
+}
 html[data-theme="noir"] .btn-iron-only {
     background: var(--g-smoke-2);
     color: var(--g-ink);
     border: 1px solid var(--e-md);
 }
-html[data-theme="noir"] .btn-iron-only:hover { background: rgba(6, 9, 13, .64); border-color: var(--e-hi); color: #ffffff; }
+html[data-theme="noir"] .btn-iron-only:hover {
+    background: var(--g-frost-2);
+    border-color: rgba(255, 255, 255, .95);
+    color: var(--g-ink-3);
+    --gold: var(--g-ink-3);
+    --text-white: var(--g-ink-3);
+    --text-gray: var(--g-ink-4);
+}
 html[data-theme="noir"] .btn-wash-only {
     background: var(--g-emerald);
     color: var(--ok-l);
@@ -846,14 +964,20 @@ html[data-theme="noir"] .btn-wash-only {
     --text-gray: var(--g-ink-2);
     --green-success: var(--ok-l);
 }
-html[data-theme="noir"] .btn-wash-only:hover { background: var(--g-emerald); color: #e6fff4; }
+html[data-theme="noir"] .btn-wash-only:hover {
+    background: var(--g-frost-2);
+    color: #046c46;
+    border-color: rgba(4, 120, 76, .55);
+    --gold: #046c46;
+    --text-white: #046c46;
+    --text-gray: #0a5c3e;
+    --green-success: #046c46;
+}
 html[data-theme="noir"] .srv-title,
 html[data-theme="noir"] .service-select-btns i,
 html[data-theme="noir"] .srv-btn .price { color: inherit; }
 
-/* =====================================================================
-   8) الحقول: زجاج حليبي بحبر داكن — ضبابية موحّدة
-   ===================================================================== */
+
 html[data-theme="noir"] .input-group label,
 html[data-theme="noir"] .toggle-label { color: var(--text-gray); }
 html[data-theme="noir"] .input-group input,
@@ -886,7 +1010,7 @@ html[data-theme="noir"] .input-group select option { background: #f2f6fa; color:
 html[data-theme="noir"] input::placeholder,
 html[data-theme="noir"] textarea::placeholder { color: rgba(11, 16, 20, .70); opacity: 1; }
 
-/* بئر الحسم: زجاج ياقوتي عميق بحبر فاتح */
+
 html[data-theme="noir"] .discount-wrapper {
     background-color: var(--g-ruby);
     background-image: var(--g-sheen-d);
@@ -902,7 +1026,7 @@ html[data-theme="noir"] .discount-wrapper:focus-within {
     box-shadow: 0 0 0 3px rgba(255, 201, 206, .16);
 }
 html[data-theme="noir"] .discount-btn { background: rgba(255, 255, 255, .10); color: #ffd7db; }
-html[data-theme="noir"] .discount-btn:hover { background: var(--g-smoke-2); color: var(--g-ink); }
+html[data-theme="noir"] .discount-btn:hover { background: var(--g-frost-2); color: #8a1024; }
 html[data-theme="noir"] .discount-input-elegant { background: transparent; color: #ffd7db; }
 
 html[data-theme="noir"] .ios-toggle .toggle-slider {
@@ -920,9 +1044,7 @@ html[data-theme="noir"] .ios-toggle input:checked + .toggle-slider {
 html[data-theme="noir"] .ios-toggle input:checked + .toggle-slider::after { background-color: #0b1014; }
 html[data-theme="noir"] .ios-toggle input:checked ~ .toggle-label { color: var(--text-white); font-weight: 800; }
 
-/* =====================================================================
-   9) بطاقات الدفع وباقات الاشتراك: زجاج مُلوّن شفاف بحبر داكن
-   ===================================================================== */
+
 html[data-theme="noir"] .tx-card {
     background: var(--g-frost);
     backdrop-filter: var(--g-blur);
@@ -947,7 +1069,7 @@ html[data-theme="noir"] .tx-withdraw-card.selected {
     color: var(--bad-d);
 }
 
-/* الباقات: زجاج ملوّن مسطح بحبر داكن */
+
 html[data-theme="noir"] .package-card {
     backdrop-filter: var(--g-blur);
     -webkit-backdrop-filter: var(--g-blur);
@@ -978,6 +1100,23 @@ html[data-theme="noir"] .pkg-diamond {
     border: 1px solid rgba(220, 244, 255, .72);
 }
 
+html[data-theme="noir"] .package-card:hover {
+    background: var(--g-smoke-2);
+    border-color: var(--e-hi);
+    box-shadow: var(--lift-md), var(--edge-d);
+    transform: translateY(-3px);
+}
+html[data-theme="noir"] .package-card:hover .package-title { color: var(--g-ink); }
+html[data-theme="noir"] .package-card:hover .package-details { background: rgba(255, 255, 255, .14); color: var(--g-ink-2); }
+
+html[data-theme="noir"] .tx-card:hover:not(.selected) {
+    background: var(--g-smoke-2);
+    border-color: var(--e-hi);
+    color: var(--g-ink);
+}
+html[data-theme="noir"] .tx-card:hover:not(.selected) i,
+html[data-theme="noir"] .tx-card:hover:not(.selected) span { color: var(--g-ink); }
+
 html[data-theme="noir"] .customer-stat-header { color: var(--g-ink-2); }
 html[data-theme="noir"] .customer-stat-bar-bg {
     background: rgba(255, 255, 255, .14);
@@ -994,9 +1133,7 @@ html[data-theme="noir"] #update-progress-bar {
     box-shadow: var(--edge-w);
 }
 
-/* =====================================================================
-   10) العائمات: تنبيهات وتلميحات — مدخّنة لتطفو فوق كل شيء
-   ===================================================================== */
+
 html[data-theme="noir"] .toast-msg {
     background: rgba(8, 11, 15, .62);
     backdrop-filter: var(--g-blur);
@@ -1047,9 +1184,7 @@ html[data-theme="noir"] ::-webkit-scrollbar-thumb:hover { background: rgba(255, 
 html[data-theme="noir"] ::selection { background: rgba(255, 255, 255, .30); color: #05080b; }
 html[data-theme="noir"] :focus-visible { outline: 2px solid rgba(255, 255, 255, .6); outline-offset: 2px; }
 
-/* =====================================================================
-   11) الاستوديو ونافذة التحديث: الورق يبقى ورقاً أبيض
-   ===================================================================== */
+
 html[data-theme="noir"] #admin-invoice-designer .workspace-container {
     background: var(--g-smoke);
     backdrop-filter: var(--g-blur);
@@ -1116,18 +1251,17 @@ html[data-theme="noir"] #btn-ignore-update {
     color: var(--g-ink);
     border: 1px solid var(--e-md);
 }
+html[data-theme="noir"] #btn-download-update:hover { background: var(--g-smoke-2); color: var(--g-ink); border-color: var(--e-hi); }
+html[data-theme="noir"] #btn-ignore-update:hover { background: var(--g-frost-2); color: var(--g-ink-3); border-color: rgba(255, 255, 255, .95); }
 html[data-theme="noir"] #custom-confirm-title { color: var(--text-white); }
 html[data-theme="noir"] #custom-confirm-msg { color: var(--text-gray); }
 html[data-theme="noir"] #pickup-amount-display,
 html[data-theme="noir"] .pickup-amount,
 html[data-theme="noir"] #checkout-pickup-date + * { color: var(--g-ink-3); }
 
-/* =====================================================================
-   12) الأنماط المضمّنة في index.html / app.js — صيغة hex وصيغة rgb()
-       (المتصفح يعيد كتابة السطر بصيغة rgb() بمجرد لمس JS له، فلا بد من الصيغتين)
-   ===================================================================== */
 
-/* نصوص ذهبية/برتقالية مضمّنة → الرمز السياقي */
+
+
 html[data-theme="noir"] [style*="color:#d4af37"],
 html[data-theme="noir"] [style*="color: #d4af37"],
 html[data-theme="noir"] [style*="color:#D4AF37"],
@@ -1147,7 +1281,7 @@ html[data-theme="noir"] [style*="color:var(--gold)"] {
     color: var(--gold) !important;
 }
 
-/* نصوص زرقاء مضمّنة */
+
 html[data-theme="noir"] [style*="color:#4a90e2"],
 html[data-theme="noir"] [style*="color: #4a90e2"],
 html[data-theme="noir"] [style*="color:rgb(74,144,226)"],
@@ -1155,7 +1289,7 @@ html[data-theme="noir"] [style*="color: rgb(74, 144, 226)"] {
     color: var(--info) !important;
 }
 
-/* نصوص خطر/نجاح مضمّنة */
+
 html[data-theme="noir"] [style*="color:#ff4757"],
 html[data-theme="noir"] [style*="color: #ff4757"],
 html[data-theme="noir"] [style*="color:rgb(255,71,87)"],
@@ -1173,7 +1307,7 @@ html[data-theme="noir"] [style*="color:var(--green-success)"] {
     color: var(--green-success) !important;
 }
 
-/* نصوص بيضاء أو رمادية مضمّنة → تحسب السياق */
+
 html[data-theme="noir"] [style*="color:#fff"],
 html[data-theme="noir"] [style*="color: #fff"],
 html[data-theme="noir"] [style*="color:#ffffff"],
@@ -1205,7 +1339,7 @@ html[data-theme="noir"] [style*="color:var(--text-gray)"] {
     color: var(--text-gray) !important;
 }
 
-/* نصوص داكنة مضمّنة فوق الأسطح الفاتحة تبقى داكنة */
+
 html[data-theme="noir"] [style*="color:#111"],
 html[data-theme="noir"] [style*="color: #111"],
 html[data-theme="noir"] [style*="color:rgb(17, 17, 17)"],
@@ -1213,7 +1347,7 @@ html[data-theme="noir"] [style*="color: rgb(17, 17, 17)"] {
     color: var(--text-white) !important;
 }
 
-/* خلفيات داكنة مضمّنة → زجاج مدخّن */
+
 html[data-theme="noir"] [style*="background:#111"],
 html[data-theme="noir"] [style*="background: #111"],
 html[data-theme="noir"] [style*="background-color: #111"],
@@ -1251,7 +1385,7 @@ html[data-theme="noir"] [style*="background:var(--dark-gray)"] {
     --info: var(--cool-l);
 }
 
-/* خلفيات فاتحة مضمّنة → زجاج حليبي */
+
 html[data-theme="noir"] [style*="background:#eee"],
 html[data-theme="noir"] [style*="background: #eee"],
 html[data-theme="noir"] [style*="background: rgb(238, 238, 238)"],
@@ -1276,7 +1410,7 @@ html[data-theme="noir"] [style*="background-color: rgb(255, 255, 255)"] {
     --info: var(--cool-d);
 }
 
-/* خلفيات ذهبية/برتقالية مضمّنة → زجاج أبيض بحبر داكن */
+
 html[data-theme="noir"] [style*="background:#D4AF37"],
 html[data-theme="noir"] [style*="background: #D4AF37"],
 html[data-theme="noir"] [style*="background: rgb(212, 175, 55)"],
@@ -1298,7 +1432,7 @@ html[data-theme="noir"] [style*="background-color: rgb(243, 156, 18)"] {
     --text-gray: var(--g-ink-4);
 }
 
-/* خلفيات زرقاء مضمّنة → زجاج جليدي بحبر فاتح */
+
 html[data-theme="noir"] [style*="background:#4a90e2"],
 html[data-theme="noir"] [style*="background: #4a90e2"],
 html[data-theme="noir"] [style*="background: rgb(74, 144, 226)"],
@@ -1318,7 +1452,7 @@ html[data-theme="noir"] [style*="background-color: rgb(74, 144, 226)"] {
     --info: var(--cool-l);
 }
 
-/* خلفيات خطر/نجاح مضمّنة → زجاج مُلوّن داكن يكفي لحبر أبيض */
+
 html[data-theme="noir"] [style*="background:#ff4757"],
 html[data-theme="noir"] [style*="background: #ff4757"],
 html[data-theme="noir"] [style*="background: rgb(255, 71, 87)"],
@@ -1358,7 +1492,7 @@ html[data-theme="noir"] [style*="background:var(--green-success)"] {
     --info: var(--cool-l);
 }
 
-/* خلفيات ملوّنة مضمّنة → زجاج مسطح بحبر فاتح */
+
 html[data-theme="noir"] [style*="background:rgba(46, 213, 115"],
 html[data-theme="noir"] [style*="background: rgba(46, 213, 115"],
 html[data-theme="noir"] [style*="background-color:rgba(46, 213, 115"],
@@ -1400,7 +1534,7 @@ html[data-theme="noir"] [style*="background: rgba(255,71,87"] {
     --info: var(--cool-l);
 }
 
-/* تعبئات ذهبية مضمّنة بالرمز → لوح زجاجي أبيض بحبر داكن */
+
 html[data-theme="noir"] [style*="background:var(--gold)"],
 html[data-theme="noir"] [style*="background: var(--gold)"],
 html[data-theme="noir"] [style*="background:var(--gold-gradient)"],
@@ -1428,7 +1562,7 @@ html[data-theme="noir"] [style*="background: var(--gold)"] i,
 html[data-theme="noir"] [style*="background:var(--gold-gradient)"] i,
 html[data-theme="noir"] [style*="background: var(--gold-gradient)"] i { color: var(--g-ink-3) !important; }
 
-/* حبر أسود مضمّن = «حبر فوق تعبئة فاتحة» فيبقى داكناً */
+
 html[data-theme="noir"] [style*="color:#000"],
 html[data-theme="noir"] [style*="color: #000"],
 html[data-theme="noir"] [style*="color:rgb(0,0,0)"],
@@ -1440,7 +1574,7 @@ html[data-theme="noir"] [style*="color: #050505"] {
     color: var(--g-ink-3) !important;
 }
 
-/* تعبئات نجاح خضراء صلبة مضمّنة → زجاج أخضر عميق بحبر فاتح */
+
 html[data-theme="noir"] [style*="background: #2ed573"],
 html[data-theme="noir"] [style*="background:#2ed573"],
 html[data-theme="noir"] [style*="background: rgb(46, 213, 115)"] {
@@ -1461,7 +1595,7 @@ html[data-theme="noir"] [style*="background: rgb(46, 213, 115)"] {
 html[data-theme="noir"] [style*="background: #2ed573"] i,
 html[data-theme="noir"] [style*="background:#2ed573"] i { color: var(--ok-l) !important; }
 
-/* حدود مضمّنة */
+
 html[data-theme="noir"] [style*="border-color:#444"],
 html[data-theme="noir"] [style*="border-color: #444"],
 html[data-theme="noir"] [style*="border-color: rgb(68, 68, 68)"],
@@ -1497,7 +1631,7 @@ html[data-theme="noir"] [style*="rgba(74,144,226"] {
     border-color: var(--e-md) !important;
 }
 
-/* تدرّجات مضمّنة على بطاقات الإحصاء → زجاج حليبي */
+
 html[data-theme="noir"] .stat-card[style*="linear-gradient"] {
     background: var(--g-frost) !important;
     backdrop-filter: var(--g-blur);
@@ -1507,9 +1641,7 @@ html[data-theme="noir"] .stat-card[style*="linear-gradient"] {
     color: var(--g-ink-3) !important;
 }
 
-/* =====================================================================
-   13) سويتش شكل النظام — زر تشغيل/إيقاف فقط (بلا لوحة إعدادات)
-   ===================================================================== */
+
 .rsx {
     display: inline-flex;
     align-items: center;
@@ -1553,7 +1685,7 @@ html[data-theme="noir"] .stat-card[style*="linear-gradient"] {
 .rsx-toggle:active .rsx-knob { transform: scale(.94); }
 .rsx-toggle:focus-visible { outline: 2px solid rgba(255, 255, 255, .6); outline-offset: 3px; }
 
-/* داخل الوضع الذهبي: معدن دافئ */
+
 html[data-theme="gold"] .rsx-toggle {
     background: linear-gradient(180deg, #1c1508 0%, #2a2010 50%, #120d04 100%);
     border: 1px solid rgba(212, 175, 55, .55);
@@ -1569,7 +1701,7 @@ html[data-theme="gold"] .rsx-toggle:hover {
     box-shadow: inset 0 1px 0 rgba(243, 229, 171, .5), 0 0 16px rgba(212, 175, 55, .35);
 }
 
-/* داخل الوضع الزجاجي: زجاج فوق زجاج — ضبابية قليلة */
+
 html[data-theme="noir"] .rsx-toggle {
     background: var(--g-smoke-2);
     backdrop-filter: var(--g-blur);
@@ -1595,7 +1727,7 @@ html[data-theme="noir"] .rsx-toggle[aria-checked="true"] .rsx-knob {
 html[data-theme="noir"] .rsx-toggle[aria-checked="true"] .rsx-ic { color: var(--g-ink-3); }
 html[data-theme="noir"] .rsx-toggle:hover { border-color: rgba(255, 255, 255, .75); }
 
-/* مقاس مضغوط لشاشات الجوال والشارب النحيف */
+
 @media (max-width: 950px) {
     .rsx-toggle { width: 50px; height: 24px; }
     .rsx-knob { width: 18px; height: 18px; top: 2px; inset-inline-start: 2px; }
@@ -1605,12 +1737,7 @@ html[data-theme="noir"] .rsx-toggle:hover { border-color: rgba(255, 255, 255, .7
     .rsx-ic-b { inset-inline-end: 8px; }
 }
 
-/* =====================================================================
-   13b) تجاوز التخطيط المضغوط — استعلامات الوسائط في style.css تفرض تعبئة
-        مصمتة بـ !important على حاوية القطع وتذييل السلة وصفوف الجداول،
-        فتحجب صورة الخلفية. نُعيددها زجاجاً شفافاً بأولوية أعلى (#pos-screen)
-        حتى تظهر الخلفية من خلال كل طبقات شاشة الكاشير في الوضعين الأفقي والمضغوط.
-   ===================================================================== */
+
 html[data-theme="noir"] #pos-screen .items-section-container {
     background: rgba(10, 14, 18, .08) !important;
 }
@@ -1622,7 +1749,7 @@ html[data-theme="noir"] #pos-screen .cart-section {
     background-color: rgba(8, 11, 16, .20) !important;
     background-image: var(--g-sheen-d) !important;
 }
-/* تفاصيل الباقة: زجاج حليبي خفيف فوق لون الباقة */
+
 html[data-theme="noir"] .package-card .package-details {
     background: var(--g-frost-3) !important;
     color: var(--g-ink-3) !important;
@@ -1631,8 +1758,7 @@ html[data-theme="noir"] .pkg-gold .package-details {
     background: var(--g-frost-3) !important;
     color: #2a2005 !important;
 }
-/* صفوف جسم الجدول داخل النوافذ في التخطيط المضغوط: تبقى زجاجاً حليبياً لا بطاقة داكنة.
-   نقتصر على tbody كي يبقى رأس الجدول مدخّناً وحبره الفاتح مقروءاً. */
+
 html[data-theme="noir"] .modal-content .invoices-table tbody tr,
 html[data-theme="noir"] .modal-content .cart-table tbody tr {
     background: var(--g-frost) !important;
@@ -1651,7 +1777,7 @@ html[data-theme="noir"] .discount-wrapper .discount-input-elegant::placeholder {
     color: rgba(255, 215, 219, .85);
 }
 
-/* الورق معزول عن تجاوزات الزجاج */
+
 html[data-theme="noir"] #paper-wrapper {
     background: #fff !important;
     color: #111 !important;
@@ -1730,9 +1856,191 @@ html[data-theme="noir"] #packages-container + div > span {
     }
 }
 
-/* =====================================================================
-   14) الطباعة: لا زجاج ولا ضباب على الورق — الفاتورة تخرج بيضاء نظيفة
-   ===================================================================== */
+
+@media (min-width: 951px) {
+    html.is-desktop[data-theme="noir"] #pos-screen .cart-section {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        overflow: hidden;
+    }
+    html.is-desktop[data-theme="noir"] #pos-screen .cart-table-wrapper {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+    }
+    html.is-desktop[data-theme="noir"] #pos-screen .cart-footer {
+        flex: 0 0 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 5px;
+        padding: 8px 12px;
+        overflow: visible;
+    }
+    html.is-desktop[data-theme="noir"] #pos-screen .cart-footer .pos-options { margin-bottom: 0; gap: 0; }
+    html.is-desktop[data-theme="noir"] #pos-screen .cart-footer .note-input {
+        height: 30px;
+        padding: 5px 10px;
+        font-size: 12.5px;
+    }
+    html.is-desktop[data-theme="noir"] #pos-screen .cart-footer .ios-toggle { margin-bottom: 0; gap: 8px; }
+    html.is-desktop[data-theme="noir"] #pos-screen .cart-footer .toggle-label { font-size: 12px; }
+    html.is-desktop[data-theme="noir"] #pos-screen .cart-footer .toggle-slider { width: 36px; height: 20px; }
+    html.is-desktop[data-theme="noir"] #pos-screen .cart-footer .toggle-slider::after { width: 14px; height: 14px; top: 2px; left: 2px; }
+    html.is-desktop[data-theme="noir"] #pos-screen .cart-footer .ios-toggle input:checked + .toggle-slider::after { transform: translateX(16px); }
+    html.is-desktop[data-theme="noir"] #pos-screen .cart-summary-box { padding: 7px 12px; margin-bottom: 0; }
+    html.is-desktop[data-theme="noir"] #pos-screen .summary-line { font-size: 13px; margin-bottom: 4px; }
+    html.is-desktop[data-theme="noir"] #pos-screen .final-total-line { font-size: 18px; padding-top: 6px; margin-top: 6px; }
+    html.is-desktop[data-theme="noir"] #pos-screen .discount-btn { width: 26px; height: 26px; font-size: 12px; }
+    html.is-desktop[data-theme="noir"] #pos-screen .discount-wrapper .discount-input-elegant { width: 60px; font-size: 14px; }
+    html.is-desktop[data-theme="noir"] #pos-screen .action-buttons { gap: 8px; }
+    html.is-desktop[data-theme="noir"] #pos-screen #btn-main-checkout,
+    html.is-desktop[data-theme="noir"] #pos-screen #btn-save-edit {
+        padding: 9px !important;
+        font-size: 16px !important;
+    }
+}
+
+
+.noir-modal-head { display: contents; }
+.noir-modal-body { display: contents; }
+.noir-modal-close { display: none; }
+
+html.is-desktop[data-theme="noir"] .modal-content { animation: none; }
+html.is-desktop[data-theme="noir"] .modal-content.noir-framed {
+    display: flex;
+    flex-direction: column;
+    padding: 0 !important;
+    overflow: hidden !important;
+    max-height: 86vh !important;
+    position: relative;
+}
+html.is-desktop[data-theme="noir"] .noir-framed .noir-modal-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: none;
+    padding: 13px 18px;
+    background: rgba(255, 255, 255, .30);
+    border-bottom: 1px solid rgba(11, 16, 20, .16);
+}
+html.is-desktop[data-theme="noir"] .noir-framed .noir-modal-head .modal-title {
+    flex: 1;
+    margin: 0 !important;
+    font-size: 18px;
+    text-align: right;
+    line-height: 1.4;
+}
+
+html.is-desktop[data-theme="noir"] .noir-framed .noir-modal-head > i.fa-solid {
+    flex: none;
+    font-size: 20px !important;
+    margin: 0 !important;
+    animation: none !important;
+}
+html.is-desktop[data-theme="noir"] .noir-framed .noir-modal-body {
+    display: block;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    padding: 18px 20px;
+}
+html.is-desktop[data-theme="noir"] .noir-modal-close {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: transparent;
+    border: 1px solid rgba(11, 16, 20, .30);
+    color: var(--g-ink-3);
+    font-size: 13px;
+    cursor: pointer;
+    transition: background .2s ease, color .2s ease, border-color .2s ease, transform .2s ease;
+}
+html.is-desktop[data-theme="noir"] .noir-modal-close:hover {
+    background: var(--g-smoke-2);
+    color: var(--g-ink);
+    border-color: var(--e-hi);
+    transform: rotate(90deg);
+}
+html.is-desktop[data-theme="noir"] #modal-active-orders .noir-modal-close,
+html.is-desktop[data-theme="noir"] #modal-invoices .noir-modal-close,
+html.is-desktop[data-theme="noir"] #modal-previous-expenses .noir-modal-close,
+html.is-desktop[data-theme="noir"] #modal-admin-expenses .noir-modal-close,
+html.is-desktop[data-theme="noir"] #modal-daily-transactions .noir-modal-close,
+html.is-desktop[data-theme="noir"] #modal-transaction-details .noir-modal-close {
+    width: 46px;
+    height: 46px;
+    font-size: 23px;
+    background: var(--g-smoke-2);
+    border: 2px solid var(--e-hi);
+    color: var(--g-ink);
+    box-shadow: 0 4px 14px rgba(11, 16, 20, .16);
+}
+
+html.is-desktop[data-theme="noir"] #modal-admin-login .noir-modal-head,
+html.is-desktop[data-theme="noir"] #modal-custom-confirm .noir-modal-head,
+html.is-desktop[data-theme="noir"] #modal-delete-service .noir-modal-head,
+html.is-desktop[data-theme="noir"] #modal-delete-sub-warning .noir-modal-head {
+    background: rgba(255, 255, 255, .07);
+    border-bottom-color: rgba(255, 255, 255, .16);
+}
+html.is-desktop[data-theme="noir"] #modal-admin-login .noir-modal-close,
+html.is-desktop[data-theme="noir"] #modal-custom-confirm .noir-modal-close,
+html.is-desktop[data-theme="noir"] #modal-delete-service .noir-modal-close,
+html.is-desktop[data-theme="noir"] #modal-delete-sub-warning .noir-modal-close {
+    border-color: rgba(255, 255, 255, .35);
+    color: var(--g-ink);
+}
+html.is-desktop[data-theme="noir"] #modal-admin-login .noir-modal-close:hover,
+html.is-desktop[data-theme="noir"] #modal-custom-confirm .noir-modal-close:hover,
+html.is-desktop[data-theme="noir"] #modal-delete-service .noir-modal-close:hover,
+html.is-desktop[data-theme="noir"] #modal-delete-sub-warning .noir-modal-close:hover {
+    background: var(--g-frost-2);
+    color: var(--g-ink-3);
+    border-color: rgba(255, 255, 255, .95);
+}
+
+html.is-desktop[data-theme="noir"] .noir-close-only { display: none; }
+
+html.is-desktop[data-theme="noir"] #modal-partner-tx .modal-content { position: relative; max-height: 86vh; }
+html.is-desktop[data-theme="noir"] #modal-partner-tx #tx-main-screen { max-height: 86vh; overflow-y: auto; }
+html.is-desktop[data-theme="noir"] .noir-modal-close-float {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    z-index: 6;
+    border-color: rgba(255, 255, 255, .35);
+    color: var(--g-ink);
+}
+html.is-desktop[data-theme="noir"] .noir-modal-close-float:hover {
+    background: var(--g-frost-2);
+    color: var(--g-ink-3);
+    border-color: rgba(255, 255, 255, .95);
+}
+
+
+html.is-desktop[data-theme="noir"] #pos-screen.active-screen { animation: none; }
+html.is-desktop[data-theme="noir"] .btn:active,
+html.is-desktop[data-theme="noir"] .item-cell:active,
+html.is-desktop[data-theme="noir"] .login-circle:active,
+html.is-desktop[data-theme="noir"] .top-bar-btn:active,
+html.is-desktop[data-theme="noir"] .btn-royal-action:active {
+    transform: translateY(0) scale(.97);
+}
+@media (prefers-reduced-motion: reduce) {
+    html.is-desktop[data-theme="noir"] * { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+}
+
+
 @media print {
     html[data-theme="noir"] #btn-main-checkout { transition: none !important; }
     html[data-theme="noir"] *,
