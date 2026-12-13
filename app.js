@@ -179,20 +179,43 @@ let globalTimeOffset = 0;
 let isTimeSynced = false;
 
 async function syncGlobalTime() {
+    // خادم الوقت العالمي بطيء أو ميت غالباً (كان يعلّق الإقلاع ~7 ثوانٍ):
+    // مهلة قصيرة + خوادم بديلة + تخزين الفرق محلياً ساعة كاملة لتقليل الإنترنت.
+    const CACHE_KEY = 'royal_time_offset_v1';
     try {
-        const response = await fetch('https://worldtimeapi.org/api/timezone/Asia/Baghdad');
-        if (!response.ok) throw new Error('Network response was not ok');
-        const data = await response.json();
-        
-        const serverTime = new Date(data.datetime).getTime();
-        const localTime = Date.now();
-        globalTimeOffset = serverTime - localTime; 
-        isTimeSynced = true;
-        console.log("تمت مزامنة الوقت بنجاح. فرق الوقت:", globalTimeOffset, "ملي ثانية");
-    } catch (error) {
-        console.warn("فشل الاتصال بخادم الوقت العالمي، سيتم الاعتماد على توقيت فايربيس أو الجهاز مؤقتاً.", error);
-        isTimeSynced = false;
+        const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+        if (cached && Date.now() - cached.at < 60 * 60 * 1000) {
+            globalTimeOffset = num(cached.offset);
+            isTimeSynced = true;
+            return;
+        }
+    } catch (e) {}
+
+    const SOURCES = [
+        'https://worldtimeapi.org/api/timezone/Asia/Baghdad',
+        'https://timeapi.io/api/time/current/zone?timeZone=Asia/Baghdad'
+    ];
+    const parse = (url, data) => url.includes('timeapi.io') ? new Date(data.dateTime).getTime() : new Date(data.datetime).getTime();
+
+    for (const url of SOURCES) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        try {
+            const response = await fetch(url, { signal: controller.signal });
+            if (!response.ok) throw new Error('Network response was not ok');
+            const data = await response.json();
+            globalTimeOffset = parse(url, data) - Date.now();
+            isTimeSynced = true;
+            try { localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), offset: globalTimeOffset })); } catch (e) {}
+            console.log("تمت مزامنة الوقت بنجاح. فرق الوقت:", globalTimeOffset, "ملي ثانية");
+            return;
+        } catch (error) {
+            console.warn("فشل مصدر الوقت:", url, error && error.message);
+        } finally {
+            clearTimeout(timer);
+        }
     }
+    isTimeSynced = false;
 }
 
 // تشغيل المزامنة عند الإقلاع
@@ -581,6 +604,53 @@ function dismissLoadingScreen() {
 }
 window.dismissLoadingScreen = dismissLoadingScreen;
 
+// محرك التطبيق المؤجل: كل حدث سحابي كان يعيد رسم كل الواجهات ويكتب الكاش
+// (JSON.stringify لكل البيانات) فوراً، ومع كل حركة مالية يتضاعف الشغل.
+// الآن تُجمَع الأحداث المتتالية وتُطبَّق مرة واحدة بعد هدوء الشبكة،
+// ولا يُعاد رسم الأصناف أو كتابة الكاش إلا إذا تغيّرت البيانات فعلاً.
+let cloudApplyTimer = null;
+let lastCatalogSig = '';
+let lastCacheSig = '';
+const collectionSig = (list) => {
+    const rows = asList(list);
+    let max = 0;
+    for (const item of rows) { const t = num(item && item.timestamp); if (t > max) max = t; }
+    return rows.length + ':' + max;
+};
+function scheduleCloudApply() {
+    if (cloudApplyTimer) window.clearTimeout(cloudApplyTimer);
+    cloudApplyTimer = window.setTimeout(() => {
+        cloudApplyTimer = null;
+
+        const cacheSig = [localData.invoices, localData.catalog, localData.expenses, localData.debts,
+            localData.payments, localData.subscriptions, localData.partnerTx, localData.logs]
+            .map(collectionSig).join('|');
+        if (cacheSig !== lastCacheSig) { lastCacheSig = cacheSig; cacheLocalData(); }
+
+        const catalogSig = collectionSig(localData.catalog);
+        if (catalogSig !== lastCatalogSig) { lastCatalogSig = catalogSig; renderItems(); }
+        if (window.renderPackages) window.renderPackages();
+        updateUI();
+
+        // المزامنة الحية للواجهات المفتوحة تلقائياً دون رفرش
+        if (document.getElementById('modal-active-orders') && document.getElementById('modal-active-orders').style.display === 'flex') {
+            window.renderActiveOrders();
+        }
+        if (document.getElementById('modal-invoices') && document.getElementById('modal-invoices').style.display === 'flex') {
+            window.openPreviousInvoices();
+        }
+        if (document.getElementById('modal-cashier-subs') && document.getElementById('modal-cashier-subs').style.display === 'flex') {
+            window.renderCashierSubs();
+        }
+        if (document.getElementById('admin-screen') && document.getElementById('admin-screen').classList.contains('active-screen')) {
+            window.updateAdminDashboard();
+            if (sessionStorage.getItem('admin_tab') === 'logs') window.renderLogs();
+            if (sessionStorage.getItem('admin_tab') === 'subscriptions' && window.renderAdminSubs) window.renderAdminSubs();
+            if (sessionStorage.getItem('admin_tab') === 'customers' && window.RoyalInsight?.sync) window.RoyalInsight.sync();
+        }
+    }, 350);
+}
+
 // دالة جلب البيانات من السحابة عند تشغيل النظام
 async function initializeDB() {
     restoreLocalSession();
@@ -646,9 +716,8 @@ async function initializeDB() {
                 cacheLocalData();
                 saveDataToCloud();
             }
-            cacheLocalData();
             updateSyncStatus();
-            
+
             // في أول تشغيل للنظام فقط
             if (isFirstLoad) {
                 window.clearTimeout(splashTimer);
@@ -656,27 +725,7 @@ async function initializeDB() {
                 isFirstLoad = false;
             }
 
-            // تحديث واجهات النظام فور وصول أي بايت من السحابة
-            renderItems();
-            if(window.renderPackages) window.renderPackages();
-            updateUI();
-
-            // المزامنة الحية للواجهات المفتوحة تلقائياً دون رفرش
-            if (document.getElementById('modal-active-orders') && document.getElementById('modal-active-orders').style.display === 'flex') {
-                window.renderActiveOrders();
-            }
-            if (document.getElementById('modal-invoices') && document.getElementById('modal-invoices').style.display === 'flex') {
-                window.openPreviousInvoices();
-            }
-            if (document.getElementById('modal-cashier-subs') && document.getElementById('modal-cashier-subs').style.display === 'flex') {
-                window.renderCashierSubs();
-            }
-            if (document.getElementById('admin-screen') && document.getElementById('admin-screen').classList.contains('active-screen')) {
-                window.updateAdminDashboard();
-                if (sessionStorage.getItem('admin_tab') === 'logs') window.renderLogs();
-                if (sessionStorage.getItem('admin_tab') === 'subscriptions' && window.renderAdminSubs) window.renderAdminSubs();
-                if (sessionStorage.getItem('admin_tab') === 'customers' && window.RoyalInsight?.sync) window.RoyalInsight.sync();
-            }
+            scheduleCloudApply();
         }, (error) => {
             console.error("فشل جلب البيانات من السحابة:", error);
             dismissLoadingScreen();
@@ -1818,11 +1867,18 @@ window.openPreviousInvoices = () => {
                 <td>
                     <i class="fa-solid fa-eye action-icon" onclick="window.viewInvoice(${window.escapeJS(inv.id)})" title="عرض"></i>
                     <i class="fa-solid fa-pen action-icon" style="color: #4a90e2;" onclick="window.editInvoice(${window.escapeJS(inv.id)})" title="تعديل"></i>
+                    ${inv.type === 'archived' ? `<i class="fa-solid fa-rotate-left action-icon revert-delivery-icon" onclick="window.revertDelivery(${window.escapeJS(inv.id)})" title="استرجاع تسليم"></i>` : ''}
                     <i class="fa-solid fa-trash action-icon" style="color: var(--red-danger);" onclick="window.deleteInvoice(${window.escapeJS(inv.id)})" title="حذف"></i>
                 </td>
             </tr>
         `);
     });
+    // سقف العرض: 300 فاتورة كافية لليوم الواحد وتحمي الذاكرة والرسم من التاريخ الضخم
+    if (rows.length > 300) {
+        const hidden = rows.length - 300;
+        rows.length = 300;
+        rows.push(`<tr class="empty-row"><td colspan="5">يوجد ${hidden} فاتورة إضافية في هذا اليوم — استخدم البحث أو التاريخ للوصول إليها.</td></tr>`);
+    }
     renderRows(tbody, rows);
     document.getElementById('modal-invoices').style.display = 'flex';
 };
@@ -1999,6 +2055,85 @@ window.deleteInvoice = (id) => {
             window.openPreviousInvoices();
         }
     });
+};
+
+// استرجاع تسليم بالخطأ: يُعيد الفاتورة المسلَّمة (archived) إلى المستودع (active)
+// ويلغي آثار التسليم المالية فقط: الذمة، دفعة المتبقي، وخصم باقة VIP.
+window.revertDelivery = (id) => {
+    const inv = localData.invoices.find(item => item.id === id);
+    if (!inv) return window.showAlert('لم يتم العثور على الفاتورة في الذاكرة، حدّث الصفحة ثم حاول مجدداً.', 'error');
+    if (inv.type !== 'archived') return window.showAlert('هذه الفاتورة غير مسلَّمة، لا يوجد تسليم لاسترجاعه.', 'warning');
+
+    window.showConfirm('تحذير: سيُرجع الطلب رقم ' + (inv.dailyNumber || inv.id) + ' إلى المستودع (قيد الانتظار) وتُلغى آثار تسليمه (الذمة ودفعة المتبقي وخصم الباقة).', () => {
+        const current = localData.invoices.find(item => item.id === id);
+        if (!current || current.type !== 'archived') return;
+
+        // 1. إلغاء الذمة المسجلة عند التسليم الآجل
+        const linkedDebts = (localData.debts || []).filter(debt => debt.invoiceId === current.id);
+        linkedDebts.forEach(debt => {
+            const debtIndex = localData.debts.findIndex(item => item.id === debt.id);
+            if (debtIndex > -1) localData.debts.splice(debtIndex, 1);
+            if (debt.id) remove(ref(database, 'royal_data/debts/' + debt.id));
+        });
+
+        // 2. إلغاء دفعة المتبقي التي أُنشئت لحظة التسليم فقط
+        const deliveryPaymentTypes = ['دفع كاش (متبقي طلب)', 'دفع إلكتروني (متبقي طلب)'];
+        (asList(localData.payments)).filter(payment =>
+            payment.invoiceId === current.id && deliveryPaymentTypes.includes(payment.type)
+        ).forEach(payment => {
+            const paymentIndex = localData.payments.findIndex(item => item.id === payment.id);
+            if (paymentIndex > -1) localData.payments.splice(paymentIndex, 1);
+            if (payment.id) remove(ref(database, 'royal_data/payments/' + payment.id));
+        });
+
+        // 3. إرجاع رصيد باقة VIP المخصوم عند التسليم
+        const deducted = num(current.customer?.subDeducted);
+        if (deducted > 0 || current.subscriptionId) {
+            const subscriptions = asList(localData.subscriptions);
+            const sub = subscriptions.find(item => item.id && item.id === current.subscriptionId)
+                || subscriptions.find(item => item.customerName === (current.customer?.name || ''));
+            if (sub) {
+                const subInvoices = asList(sub.invoices);
+                const invInSubIndex = subInvoices.findIndex(subInvoice => subInvoice.id === current.id);
+                if (invInSubIndex > -1) {
+                    sub.consumedAmount = Math.max(0, num(sub.consumedAmount) - num(subInvoices[invInSubIndex].deducted));
+                    sub.invoices = subInvoices.filter(subInvoice => subInvoice.id !== current.id);
+                    update(ref(database, 'royal_data/subscriptions/' + sub.id), sub);
+                }
+            }
+        }
+
+        // 4. إعادة الفاتورة إلى المستودع بنفس عربونها ومتبقيها الأصلي
+        const deposit = num(current.customer?.paid);
+        current.type = 'active';
+        delete current.paymentType;
+        delete current.subscriptionId;
+        if (current.customer) {
+            current.customer.remaining = Math.max(0, num(current.total) - deposit);
+            current.customer.remainingPaid = 0;
+            current.customer.subDeducted = 0;
+        }
+        // قص سطر الباقة الذي أُضيف لحظة التسليم حتى لا تبقى الملاحظات تدّعي خصماً مُلغى
+        const vipMark = (current.notes || '').indexOf('💳');
+        if (vipMark > -1) current.notes = current.notes.slice(0, vipMark).replace(/\s*\|\s*$/, '').trim();
+        update(ref(database, 'royal_data/invoices/' + current.id), {
+            type: 'active',
+            paymentType: null,
+            subscriptionId: null,
+            notes: current.notes || '',
+            customer: current.customer || null
+        });
+
+        window.logAction('استرجاع تسليم', 'أُرجع الطلب رقم ' + (current.dailyNumber || current.id) + ' إلى المستودع بعد تسليم بالخطأ', 0, current);
+
+        window.recalculateDailySales();
+        saveDataToCloud();
+        updateUI();
+
+        if (document.getElementById('modal-invoices').style.display === 'flex') window.openPreviousInvoices();
+        if (document.getElementById('modal-active-orders').style.display === 'flex') window.renderActiveOrders();
+        window.showAlert('تم استرجاع التسليم وإرجاع الطلب إلى المستودع بنجاح.', 'success');
+    }, 'تأكيد استرجاع التسليم', 'نعم، استرجع التسليم');
 };
 
 window.viewInvoice = (id) => {
@@ -2569,9 +2704,11 @@ window.switchAdminTab = (tab, animationType = 'fade-in') => {
         btn.classList.add('active');
     });
 
-    // تشغيل وإيقاظ محرك الاستوديو فوراً عند دخول الآدمن لتبويب التصميم
+    // التأجيل لإطار الرسم: التبويب يظهر مرسوماً أولاً ثم يُبنى محتواه الثقيل
+    // في الفراغ التالي، بدل أن يُحجز الخيط أثناء انتقال الشاشة.
+    // تشغيل وإيقاظ محرك الاستوديو عند دخول الآدمن لتبويب التصميم
     if (tab === 'invoice-designer') {
-        if (window.initFabricStudio) window.initFabricStudio();
+        if (window.initFabricStudio) window.requestAnimationFrame(() => window.initFabricStudio());
     }
 
     if (tab === 'dashboard' || tab === 'debts' || tab === 'wallet') {
@@ -2579,7 +2716,7 @@ window.switchAdminTab = (tab, animationType = 'fade-in') => {
     }
     if (tab === 'logs' && window.renderLogs) window.renderLogs();
     if (tab === 'subscriptions' && window.renderAdminSubs) window.renderAdminSubs();
-    if (tab === 'customers' && window.RoyalInsight?.sync) window.RoyalInsight.sync();
+    if (tab === 'customers' && window.RoyalInsight?.sync) window.requestAnimationFrame(() => window.RoyalInsight.sync());
 
     // تعبئة حقول التخصيصات بالقيم المحفوظة عند فتح تبويبها
     if (tab === 'settings') {

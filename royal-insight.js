@@ -2019,6 +2019,16 @@
     function signature() {
         const d = readData();
         if (!d) return '';
+        /* بصمة رخيصة أولاً: أعداد + أحدث طابع زمني + مجاميع المبالغ.
+           إن لم تتغيّر فلا داعي لتمرير كل حقل كل فاتورة كل أربع ثوانٍ. */
+        const sumOf = (rows, field) => { let s = 0; for (const r of rows) s += (r && Number.isFinite(+r[field]) ? +r[field] : 0); return Math.round(s); };
+        const maxOf = (rows) => { let m = 0; for (const r of rows) { const t = r && +r.timestamp || 0; if (t > m) m = t; } return m; };
+        const cheapKey = [d.invoices.length, d.payments.length, d.debts.length,
+            maxOf(d.invoices), maxOf(d.payments),
+            sumOf(d.invoices, 'total'), sumOf(d.payments, 'amount'), sumOf(d.debts, 'remaining'),
+            typeof window.royalTodayKey === 'function' ? window.royalTodayKey() : ''].join(':');
+        if (cheapKey === signature._ck) return signature._cv;
+
         let hash = 2166136261;
         const add = (...values) => { values.forEach(value => { hash = hashPart(hash, value); }); };
         add('day', typeof window.royalTodayKey === 'function' ? window.royalTodayKey() : '');
@@ -2035,7 +2045,9 @@
         d.payments.forEach(payment => add('payment', payment && payment.id, payment && payment.timestamp,
             payment && payment.date, payment && payment.type, payment && payment.amount, payment && payment.invoiceId));
         d.debts.forEach(debt => add('debt', debt && debt.id, debt && debt.name, debt && debt.remaining));
-        return [d.invoices.length, d.payments.length, d.debts.length, hash.toString(16)].join(':');
+        signature._ck = cheapKey;
+        signature._cv = [d.invoices.length, d.payments.length, d.debts.length, hash.toString(16)].join(':');
+        return signature._cv;
     }
 
     /* هيكل التجهيز: يُركَّب عند الإقلاع لا عند أول زيارة، فتبقى القوائم القديمة
@@ -2272,7 +2284,10 @@
 
     function tick() {
         const sec = document.getElementById(SEC_ID);
+        /* التبويب غير موجود أو مطويّ أو مخفي: لا عمل إطلاقاً — كان mountShell
+           يُستدعى كل أربع ثوانٍ قبل فحص الظهور فيقطع الخيط بلا فائدة. */
         if (!sec || document.hidden) return;
+        if (!sec.classList.contains('active') || !sec.offsetHeight) return;
         mountShell();
         /* ومخفيةً أيضاً يُسأل هذا كل أربع ثوانٍ: البناء المؤجَّل للخيط الفارغ
            هو ما يجعل أرقام أول دخول تُعدّ من الصفر بدل أن تهبط دفعة واحدة. */
@@ -2281,7 +2296,14 @@
 
     function boot() {
         ensureHook();
-        setInterval(ensureHook, 1200);
+        /* الخطاف يُعاد فحصه مرات محدودة حتى يُركَّب، ثم يتوقف المؤقّت تماماً
+           بدل نبضة كل 1.2 ثانية إلى ما لا نهاية. */
+        let hookTries = 0;
+        const hookTimer = setInterval(() => {
+            ensureHook();
+            const hooked = document.getElementById(SEC_ID)?.dataset.riObs === '1';
+            if (++hookTries >= 15 || hooked) clearInterval(hookTimer);
+        }, 1200);
         setInterval(tick, 4000);
         window.addEventListener('online', () => draw(true), { passive: true });
         window.addEventListener('focus', () => { if (document.getElementById(SEC_ID)?.classList.contains('active')) draw(false); });
@@ -2293,7 +2315,7 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
     else boot();
     window.RoyalInsight = {
-        refresh: () => draw(true),
+        refresh: () => { signature._ck = ''; draw(true); },
         sync: () => draw(false),
         replay,
         state,

@@ -139,17 +139,6 @@ html[data-theme="noir"] body::before {
     pointer-events: none;
 }
 
-html[data-theme="noir"] #pos-screen .top-bar,
-html[data-theme="noir"] #pos-screen .cart-section,
-html[data-theme="noir"] #pos-screen .cart-footer,
-html[data-theme="noir"] #pos-screen .items-section-container,
-html[data-theme="noir"] #pos-screen .items-header,
-html[data-theme="noir"] #main-screen .login-circle,
-html[data-theme="noir"] .admin-sidebar,
-html[data-theme="noir"] .admin-content {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-}
 html[data-theme="noir"] body::after {
     content: "";
     position: fixed;
@@ -164,7 +153,7 @@ html[data-theme="noir"] .admin-control-panel > h2,
 html[data-theme="noir"] .admin-section > h2,
 html[data-theme="noir"] .admin-section > h3,
 html[data-theme="noir"] .admin-section > h4 {
-    text-shadow: 0 1px 2px rgba(0, 0, 0, .95), 0 0 16px rgba(0, 0, 0, .72), 0 0 34px rgba(0, 0, 0, .5);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, .95), 0 0 20px rgba(0, 0, 0, .74);
 }
 
 
@@ -2036,6 +2025,37 @@ html.is-desktop[data-theme="noir"] .top-bar-btn:active,
 html.is-desktop[data-theme="noir"] .btn-royal-action:active {
     transform: translateY(0) scale(.97);
 }
+/* =====================================================================
+   طبقة الخفّة (سطح المكتب فقط) — الغباش المُدان مرة لا يُدفع ثمنه كل إطار
+   خلفية السمة مغبّشة أصلاً على body::before، فكل سطح غير عائم فوقها كان يضيف
+   طبقة غباش ثانية تُعاد حوسبتها مع كل إطار تمرير وتبديل (ملايين البيكسلات)
+   بينما لا تميّز العين بين 4 بكسل و5.6 بكسل خلف حجاب شبه شفاف. بقي الغباش
+   حيث وظيفته الحقيقية: ما يطفو فوق محتوى حي — النوافذ، القوائم المنسدلة،
+   الإشعارات، التلميحات، شاشات القفل. الخلفيات والألوان لم تتغيّر إطلاقاً.
+   ===================================================================== */
+/* طبقة الخفّة الموحّدة: قاعدة واحدة بدل 150 محدِّد [style*=] كانت تُفحص لكل عنصر
+   في كل إعادة حساب أنماط. الغباش يبقى للأسطح العائمة فقط (الحرس أدناه). */
+html.is-desktop *:not(.modal-overlay):not(.hamburger-dropdown):not(.toast-msg):not(.rsx-knob):not(#loading-screen):not(#tx-lock-screen) {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+/* وحرسٌ للعومّ: أي سطح يطفو فوق الشاشة يستعيد غباشه مهما أضيف لاحقاً
+   من أنماط سطرية داخله، فلا يمسّ التحسين زجاج النوافذ والقوائم. */
+html.is-desktop .modal-overlay,
+html.is-desktop .hamburger-dropdown,
+html.is-desktop .toast-msg,
+html.is-desktop .rsx-knob,
+html.is-desktop #loading-screen,
+html.is-desktop #tx-lock-screen {
+    backdrop-filter: var(--g-blur);
+    -webkit-backdrop-filter: var(--g-blur);
+}
+html.is-desktop [data-tooltip]::after {
+    backdrop-filter: var(--g-blur);
+    -webkit-backdrop-filter: var(--g-blur);
+}
+
 @media (prefers-reduced-motion: reduce) {
     html.is-desktop[data-theme="noir"] * { animation-duration: .001ms !important; transition-duration: .001ms !important; }
 }
@@ -2072,4 +2092,397 @@ html.is-desktop[data-theme="noir"] .btn-royal-action:active {
         box-shadow: none !important;
         color: #000000 !important;
     }
+}
+
+/* =====================================================================
+   طبقة البنية المشتركة (مولّدة آلياً — لا تُحرَّر يدوياً)
+   كل قاعدة بنية من الوضع الزجاجي تُطبَّق هنا على الوضع الذهبي مجرّدة
+   من خصائص اللون، فيصبح الفرق بين الوضعين اللون والستايل فقط:
+   نفس حجم السلة والأزرار والنوافذ المنبثقة والحواشي والزوايا.
+   القواعد: 27 منسوخة كاملة + 43 مقسومة (بنيتها فقط).
+   ===================================================================== */
+
+html[data-theme="gold"] {
+    --r-lg: 22px;
+    --r-md: 15px;
+    --r-sm: 10px;
+}
+
+html[data-theme="gold"] body::before {
+    position: fixed;
+    inset: -16px;
+    z-index: -2;
+    pointer-events: none;
+}
+
+html[data-theme="gold"] body::after {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+}
+
+html[data-theme="gold"] .items-header h3 {
+    letter-spacing: .3px;
+}
+
+html[data-theme="gold"] .admin-nav-btn.active {
+    font-weight: 800;
+}
+
+html[data-theme="gold"] .modal-content {
+    border-radius: var(--r-lg);
+}
+
+html[data-theme="gold"] .hamburger-dropdown {
+    border-radius: var(--r-md);
+}
+
+html[data-theme="gold"] .item-cell {
+    border-radius: var(--r-md);
+}
+
+html[data-theme="gold"] .item-cell:hover {
+    transform: translateY(-4px);
+}
+
+html[data-theme="gold"] .stat-card {
+    border-radius: var(--r-md);
+}
+
+html[data-theme="gold"] .stat-card:hover {
+    transform: translateY(-4px);
+}
+
+html[data-theme="gold"] .cart-summary-box {
+    border-radius: var(--r-md);
+}
+
+html[data-theme="gold"] .view-invoice-details,
+html[data-theme="gold"] .icon-picker-grid {
+    border-radius: var(--r-sm);
+}
+
+html[data-theme="gold"] .cart-table th,
+html[data-theme="gold"] .invoices-table th {
+    letter-spacing: .4px;
+}
+
+html[data-theme="gold"] .action-icon {
+    border-radius: 6px;
+}
+
+html[data-theme="gold"] .delete-btn {
+    border-radius: 6px;
+}
+
+html[data-theme="gold"] .btn {
+    border-radius: var(--r-sm);
+}
+
+html[data-theme="gold"] .btn-confirm:hover,
+html[data-theme="gold"] .btn-save:hover {
+    transform: translateY(-2px);
+}
+
+html[data-theme="gold"] .btn-cash:hover {
+    transform: translateY(-2px);
+}
+
+html[data-theme="gold"] .btn-electronic:hover,
+html[data-theme="gold"] .btn-cancel:hover,
+html[data-theme="gold"] .btn-credit:hover {
+    transform: translateY(-2px);
+}
+
+html[data-theme="gold"] .top-bar-btn {
+    border-radius: var(--r-sm);
+}
+
+html[data-theme="gold"] #btn-save-edit:hover {
+    transform: translateY(-2px);
+}
+
+html[data-theme="gold"] .service-select-btns .srv-btn {
+    border-radius: var(--r-md);
+}
+
+html[data-theme="gold"] .input-group input,
+html[data-theme="gold"] .input-group select,
+html[data-theme="gold"] .input-group textarea,
+html[data-theme="gold"] .note-input {
+    border-radius: var(--r-sm);
+}
+
+html[data-theme="gold"] .discount-wrapper {
+    border-radius: var(--r-sm);
+}
+
+html[data-theme="gold"] .ios-toggle input:checked ~ .toggle-label {
+    font-weight: 800;
+}
+
+html[data-theme="gold"] .tx-card {
+    border-radius: var(--r-md);
+}
+
+html[data-theme="gold"] .package-card {
+    border-radius: var(--r-md);
+}
+
+html[data-theme="gold"] .package-card:hover {
+    transform: translateY(-3px);
+}
+
+html[data-theme="gold"] .toast-msg {
+    border-radius: var(--r-sm);
+}
+
+html[data-theme="gold"] ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+html[data-theme="gold"] ::-webkit-scrollbar-thumb {
+    border-radius: 10px;
+}
+
+html[data-theme="gold"] #admin-invoice-designer .workspace-container {
+    border-radius: var(--r-md);
+}
+
+html[data-theme="gold"] #fabric-props-panel {
+    border-radius: var(--r-md);
+}
+
+html[data-theme="gold"] #update-modal > div {
+    border-radius: var(--r-lg);
+}
+
+html[data-theme="gold"] #admin-invoice-designer > h2,
+html[data-theme="gold"] #admin-more-menu > h2 {
+    border-radius: var(--r-md);
+    padding: 12px 16px;
+}
+
+html[data-theme="gold"] #packages-container + div > span {
+    border-radius: 999px;
+    padding: 4px 12px;
+}
+
+html.is-desktop[data-theme="gold"] #pos-content {
+    width: 100%;
+    padding: 14px;
+    gap: 14px;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .cart-section,
+html.is-desktop[data-theme="gold"] #pos-screen .items-section-container {
+    flex: 1;
+    min-width: 0;
+    max-width: none;
+    border-radius: var(--r-lg);
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .items-header {
+    border-radius: 21px 21px 0 0;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .cart-footer {
+    border-radius: 0 0 21px 21px;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .cart-section {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .cart-table-wrapper {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .cart-footer {
+    flex: 0 0 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 5px;
+    padding: 8px 12px;
+    overflow: visible;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .cart-footer .pos-options {
+    margin-bottom: 0;
+    gap: 0;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .cart-footer .note-input {
+    height: 30px;
+    padding: 5px 10px;
+    font-size: 12.5px;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .cart-footer .ios-toggle {
+    margin-bottom: 0;
+    gap: 8px;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .cart-footer .toggle-label {
+    font-size: 12px;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .cart-footer .toggle-slider {
+    width: 36px;
+    height: 20px;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .cart-footer .toggle-slider::after {
+    width: 14px;
+    height: 14px;
+    top: 2px;
+    left: 2px;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .cart-footer .ios-toggle input:checked + .toggle-slider::after {
+    transform: translateX(16px);
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .cart-summary-box {
+    padding: 7px 12px;
+    margin-bottom: 0;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .summary-line {
+    font-size: 13px;
+    margin-bottom: 4px;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .final-total-line {
+    font-size: 18px;
+    padding-top: 6px;
+    margin-top: 6px;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .discount-btn {
+    width: 26px;
+    height: 26px;
+    font-size: 12px;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .discount-wrapper .discount-input-elegant {
+    width: 60px;
+    font-size: 14px;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen .action-buttons {
+    gap: 8px;
+}
+
+html.is-desktop[data-theme="gold"] #pos-screen #btn-main-checkout,
+html.is-desktop[data-theme="gold"] #pos-screen #btn-save-edit {
+    padding: 9px !important;
+    font-size: 16px !important;
+}
+
+html.is-desktop[data-theme="gold"] .modal-content.noir-framed {
+    display: flex;
+    flex-direction: column;
+    padding: 0 !important;
+    overflow: hidden !important;
+    max-height: 86vh !important;
+    position: relative;
+}
+
+html.is-desktop[data-theme="gold"] .noir-framed .noir-modal-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: none;
+    padding: 13px 18px;
+}
+
+html.is-desktop[data-theme="gold"] .noir-framed .noir-modal-head .modal-title {
+    flex: 1;
+    margin: 0 !important;
+    font-size: 18px;
+    text-align: right;
+    line-height: 1.4;
+}
+
+html.is-desktop[data-theme="gold"] .noir-framed .noir-modal-head > i.fa-solid {
+    flex: none;
+    font-size: 20px !important;
+    margin: 0 !important;
+}
+
+html.is-desktop[data-theme="gold"] .noir-framed .noir-modal-body {
+    display: block;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-gutter: stable;
+    padding: 18px 20px;
+}
+
+html.is-desktop[data-theme="gold"] .noir-modal-close {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+html.is-desktop[data-theme="gold"] .noir-modal-close:hover {
+    transform: rotate(90deg);
+}
+
+html.is-desktop[data-theme="gold"] #modal-active-orders .noir-modal-close,
+html.is-desktop[data-theme="gold"] #modal-invoices .noir-modal-close,
+html.is-desktop[data-theme="gold"] #modal-previous-expenses .noir-modal-close,
+html.is-desktop[data-theme="gold"] #modal-admin-expenses .noir-modal-close,
+html.is-desktop[data-theme="gold"] #modal-daily-transactions .noir-modal-close,
+html.is-desktop[data-theme="gold"] #modal-transaction-details .noir-modal-close {
+    width: 46px;
+    height: 46px;
+    font-size: 23px;
+}
+
+html.is-desktop[data-theme="gold"] #modal-partner-tx .modal-content {
+    position: relative;
+    max-height: 86vh;
+}
+
+html.is-desktop[data-theme="gold"] #modal-partner-tx #tx-main-screen {
+    max-height: 86vh;
+    overflow-y: auto;
+}
+
+html.is-desktop[data-theme="gold"] .noir-modal-close-float {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    z-index: 6;
+}
+
+html.is-desktop[data-theme="gold"] .btn:active,
+html.is-desktop[data-theme="gold"] .item-cell:active,
+html.is-desktop[data-theme="gold"] .login-circle:active,
+html.is-desktop[data-theme="gold"] .top-bar-btn:active,
+html.is-desktop[data-theme="gold"] .btn-royal-action:active {
+    transform: translateY(0) scale(.97);
+}
+
+html.is-desktop[data-theme="gold"] * {
+    animation-duration: .001ms !important;
+    transition-duration: .001ms !important;
 }

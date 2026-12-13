@@ -5,6 +5,10 @@ const crypto = require('crypto');
 // تعطيل التحذيرات الأمنية المزعجة في بيئة التطوير
 process.env['ELECTRON_DISABLE_SECURITY_WARNINGS'] = 'true';
 
+// أجهزة الكاشير ضعيفة (جيل 6 / رام 4): تصغير مساحة GC للشباب لتقليل وقفات التجميع،
+// وكاش شفرة V8 يجعل إقلاع ملفات JS الكبيرة (app/insight) أسرع بكثير من إعادة الترجمة.
+app.commandLine.appendSwitch('js-flags', '--max-semi-space-size=4');
+
 let mainWindow;
 let printQueue = Promise.resolve();
 const activePrintJobs = new Map();
@@ -48,12 +52,9 @@ async function runSilentPrint(htmlContent) {
             throw new Error('محتوى الطباعة فارغ');
         }
 
-        printWin = new BrowserWindow({
-            show: false,
-            parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
-            modal: false,
-            webPreferences: { nodeIntegration: false, contextIsolation: true }
-        });
+        // نافذة طباعة واحدة دائمة: إنشاء متصفح مخفي كامل لكل إيصال كان يكلف
+        // عملية رندر جديدة (~100MB) على أجهزة الكاشير ذات الرام 4GB.
+        printWin = getPrintWindow();
 
         await withTimeout(
             printWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(htmlContent)),
@@ -68,9 +69,19 @@ async function runSilentPrint(htmlContent) {
         return await printHiddenWindow(printWin);
     } catch (error) {
         return { success: false, reason: error.message || String(error) };
-    } finally {
-        if (printWin && !printWin.isDestroyed()) printWin.destroy();
     }
+}
+
+let sharedPrintWin = null;
+function getPrintWindow() {
+    if (sharedPrintWin && !sharedPrintWin.isDestroyed()) return sharedPrintWin;
+    sharedPrintWin = new BrowserWindow({
+        show: false,
+        parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+        modal: false,
+        webPreferences: { nodeIntegration: false, contextIsolation: true }
+    });
+    return sharedPrintWin;
 }
 
 ipcMain.handle('print-silent', (event, htmlContent) => {
@@ -96,8 +107,11 @@ function createWindow() {
         webPreferences: {
             nodeIntegration: true, // السماح باستخدام ميزات Node.js داخل HTML
             contextIsolation: false, // السماح للمتغيرات العامة بالانتقال (لتسهيل نقل كودك الحالي)
+            v8CacheOptions: 'code', // كاش شفرة المترجم: إقلاع أسرع على المعالجات الضعيفة
+            spellcheck: false, // لا مدقق إملاء على حقول الأرقام والأسعار
+            backgroundThrottling: true, // تجميد العمل الخلفي عند التصغير لتوفير المعالج
         },
-        icon: path.join(__dirname, 'icon.png') // أيقونة التطبيق (الشعار الأصلي)
+        icon: path.join(__dirname, 'icon.ico') // أيقونة التطبيق (ico صغيرة بدل فك ترميز png بحجم 1.7MB)
     });
 
     // تحميل ملف الـ HTML الخاص بالنظام
@@ -136,8 +150,8 @@ app.whenReady().then(() => {
         }
     };
 
-    // فحص التحديثات بعد فتح النظام بـ 3 ثواني
-    setTimeout(safeCheckForUpdates, 3000); 
+    // فحص التحديثات بعد استقرار النظام (45 ثانية) حتى لا يزاحم إقلاع فايربيس والواجهات
+    setTimeout(safeCheckForUpdates, 45000); 
     
     // فحص دوري كل ساعة 
     setInterval(safeCheckForUpdates, 60 * 60 * 1000);
@@ -216,6 +230,10 @@ app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') { // استثناء أجهزة الماك
         app.quit();
     }
+});
+
+app.on('will-quit', () => {
+    if (sharedPrintWin && !sharedPrintWin.isDestroyed()) sharedPrintWin.destroy();
 });
 
 app.on('activate', () => {

@@ -192,7 +192,7 @@ html.is-mobile .window-controls { display: none; }
     -webkit-text-fill-color: transparent;
     animation: movingTextGradient 3s ease alternate infinite;
     font-weight: 900;
-    filter: drop-shadow(0 0 8px rgba(212, 175, 55, 0.4)); /* إشعاع خفيف خلف الرقم */
+    text-shadow: 0 0 12px rgba(212, 175, 55, 0.45); /* إشعاع خفيف خلف الرقم — بلا فلتر يُعاد كل إطار */
 }
 
 @keyframes movingTextGradient {
@@ -1100,3 +1100,13 @@ html.is-mobile .window-controls { display: none; }
 .fill-green { background: linear-gradient(90deg, #2ed573, #00b894); }
 .fill-blue { background: linear-gradient(90deg, #4a90e2, #0984e3); }
 
+
+/* زر استرجاع التسليم في سجل الفواتير */
+.revert-delivery-icon { color: #f39c12; }
+.revert-delivery-icon:hover { color: #ffb84d; transform: scale(1.15); }
+html[data-theme="noir"] .revert-delivery-icon { color: var(--cool-l); }
+html[data-theme="noir"] .revert-delivery-icon:hover { color: #ffffff; }
+
+/* تطابق مع الزجاجي + خفّة: إيقاف التحريك اللانهائي لتدرّج إجمالي السلة
+   (كان يعيد رسم النص كل إطار إلى الأبد؛ الزجاجي يعطّله أصلاً) */
+#cart-total-wrapper { animation: none; }

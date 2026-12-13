@@ -612,6 +612,7 @@ test('admin subscription and designer sections render on entry', () => {
     const adminScreen = { scrollTop: 120 };
     const context = {
         window: {
+            requestAnimationFrame(cb) { cb(); },
             renderAdminSubs() { calls.push('subscriptions'); },
             renderLogs() { calls.push('logs'); },
             updateAdminDashboard() { calls.push('dashboard'); },
@@ -638,6 +639,22 @@ test('admin subscription and designer sections render on entry', () => {
     context.window.switchAdminTab('customers', 'none');
     assert.deepEqual(calls, ['subscriptions', 'designer', 'logs', 'customers']);
     assert.equal(adminScreen.scrollTop, 0);
+});
+
+test('noir desktop blurs only what floats and defers only what is unseen', () => {
+    // طبقة الخفّة صارت قاعدة واحدة شاملة بدل قائمة محدِّدات: الغباش يُمنع عن كل
+    // سطح ثابت ويُستثنى العائم فقط، في الوضعين معاً.
+    const flat = noirSource.match(/html\.is-desktop \*:not\((?:[^)]*)\)[^{]*\{[^}]*backdrop-filter: none;/s);
+    assert.ok(flat, 'desktop flatten tier is missing');
+    ['.modal-overlay', '.hamburger-dropdown', '.toast-msg', '.rsx-knob', '#loading-screen', '#tx-lock-screen'].forEach((sel) => {
+        assert.ok(flat[0].includes(sel), `flatten tier must exclude floating surface: ${sel}`);
+    });
+    assert.match(noirSource, /html\.is-desktop \.modal-overlay,[\s\S]{0,400}backdrop-filter: var\(--g-blur\);/);
+    assert.match(styleSource, /#cart-total-wrapper \{[^}]*text-shadow: 0 0 12px rgba\(212, 175, 55, 0\.45\);/);
+    assert.doesNotMatch(styleSource, /#cart-total-wrapper \{[^}]*filter: drop-shadow/);
+    assert.match(appSource, /window\.requestAnimationFrame\(\(\) => window\.RoyalInsight\.sync\(\)\)/);
+    assert.match(appSource, /window\.requestAnimationFrame\(\(\) => window\.initFabricStudio\(\)\)/);
+    assert.match(insightSource, /if \(!sec\.classList\.contains\('active'\) \|\| !sec\.offsetHeight\) return;/);
 });
 
 test('subscription toolbar exposes package creation and customer management', () => {
@@ -1220,4 +1237,76 @@ test('package metadata matches the lockfile and installed toolchain', () => {
     assert.equal(manifest.version, lock.version);
     assert.deepEqual(manifest.dependencies, lock.packages[''].dependencies);
     assert.deepEqual(manifest.devDependencies, lock.packages[''].devDependencies);
+});
+
+test('revert delivery restores invoice to warehouse and undoes money side-effects', () => {
+    const writes = [];
+    const removes = [];
+    const alerts = [];
+    let confirmed = null;
+    const inv = {
+        id: 'INV-9', dailyNumber: 42, type: 'archived', paymentType: 'credit', total: 10000,
+        timestamp: 1700000000000, date: '2026-12-13', time: '10:00',
+        customer: { name: 'حسين', phone: '07xx', paid: 2000, remaining: 0, remainingPaid: 8000, subDeducted: 3000 },
+        subscriptionId: 'SUB-1',
+        notes: 'ملاحظة | 💳 دُفعت عبر فئة VIP (خُصم 3,000 د.ع). المتبقي من الباقة: 7,000 د.ع.',
+        items: []
+    };
+    const sub = { id: 'SUB-1', customerName: 'حسين', totalValue: 10000, consumedAmount: 3000, invoices: [{ id: 'INV-9', deducted: 3000, cash: 0 }] };
+    const context = {
+        window: {
+            showAlert(msg) { alerts.push(msg); },
+            showConfirm(msg, cb) { confirmed = cb; },
+            logAction() {},
+            recalculateDailySales() {},
+            openPreviousInvoices() {},
+            renderActiveOrders() {}
+        },
+        document: { getElementById() { return { style: { display: 'none' } }; } },
+        localData: {
+            invoices: [inv],
+            debts: [{ id: 'DEBT-1', invoiceId: 'INV-9', remaining: 8000 }],
+            payments: [
+                { id: 'PAY-1', invoiceId: 'INV-9', type: 'دفع كاش (متبقي طلب)', amount: 8000 },
+                { id: 'PAY-2', invoiceId: 'OTHER', type: 'دفع كاش', amount: 500 }
+            ],
+            subscriptions: [sub]
+        },
+        database: {},
+        ref(db, path) { return path; },
+        update(path, patch) { writes.push([path, patch]); },
+        remove(path) { removes.push(path); },
+        set() {},
+        saveDataToCloud() {},
+        updateUI() {},
+        num(value) { const parsed = Number(value); return Number.isFinite(parsed) ? parsed : 0; },
+        asList(value) { return Array.isArray(value) ? value : []; }
+    };
+    vm.createContext(context);
+    vm.runInContext(extractFunction('revertDelivery'), context);
+
+    context.window.revertDelivery('INV-9');
+    assert.ok(confirmed, 'must ask for confirmation first');
+    confirmed();
+
+    assert.equal(inv.type, 'active', 'invoice returns to warehouse');
+    assert.equal(inv.paymentType, undefined, 'payment type cleared');
+    assert.equal(inv.customer.remaining, 8000, 'remaining reconstructed as total minus deposit');
+    assert.equal(inv.customer.remainingPaid, 0);
+    assert.equal(context.localData.debts.length, 0, 'linked debt removed');
+    assert.deepEqual(removes.filter(p => p.includes('debts/')), ['royal_data/debts/DEBT-1']);
+    assert.deepEqual(context.localData.payments.map(p => p.id), ['PAY-2'], 'only the delivery payment removed');
+    assert.equal(sub.consumedAmount, 0, 'VIP package balance restored');
+    assert.deepEqual(sub.invoices, [], 'invoice detached from package');
+    assert.ok(!inv.notes.includes('💳'), 'VIP note line trimmed');
+    const invWrite = writes.find(w => w[0] === 'royal_data/invoices/INV-9');
+    assert.ok(invWrite, 'invoice patched in cloud');
+    assert.equal(invWrite[1].type, 'active');
+
+    // فاتورة غير مسلَّمة: لا شيء يتغير
+    inv.type = 'cash';
+    confirmed = null;
+    context.window.revertDelivery('INV-9');
+    assert.equal(confirmed, null, 'non-delivered invoice must not offer revert');
+    assert.ok(alerts.some(a => a.includes('غير مسلَّمة')));
 });
