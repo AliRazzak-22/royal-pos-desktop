@@ -471,20 +471,32 @@ svg.item-icon { display: inline-block; vertical-align: middle; width: 1em; heigh
 .invoices-list-modal { max-width: 900px; max-height: 80vh; overflow-y: auto; }
 .active-orders-table-wrapper { width: 100%; overflow-x: auto; }
 html.is-desktop[data-theme="gold"] #modal-active-orders .modal-content { background: rgba(26,26,26,.96); }
-.warehouse-summary { display: grid; grid-template-columns: 1fr 1.3fr 1fr; align-items: stretch; gap: 12px; margin: 0 0 20px; }
-.warehouse-stat { display: flex; flex-direction: column; justify-content: center; gap: 8px; padding: 16px 18px; border: 1px solid var(--light-gray); border-radius: 14px; background: rgba(255,255,255,.035); }
+.warehouse-summary { display: grid; grid-template-columns: 1fr 1.25fr 1fr; align-items: stretch; gap: 10px; margin: 0 0 16px; }
+.warehouse-stat { display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; gap: 6px; padding: 12px 14px; border: 1px solid var(--light-gray); border-radius: 12px; background: rgba(255,255,255,.035); }
 .warehouse-stat span { color: var(--text-gray); font-size: 13px; }
 .warehouse-stat span i { margin-left: 6px; color: var(--gold); }
-.warehouse-stat strong { font-size: 28px; line-height: 1.2; color: var(--text-white); font-variant-numeric: tabular-nums; }
+.warehouse-stat strong { font-size: 26px; line-height: 1.2; color: var(--text-white); font-variant-numeric: tabular-nums; }
 .warehouse-stat-primary { border-color: var(--gold); background: linear-gradient(135deg, rgba(212,175,55,.14), rgba(212,175,55,.035)); }
-.warehouse-stat-primary strong { font-size: 42px; color: var(--gold); }
+.warehouse-stat-primary strong { font-size: 36px; color: var(--gold); }
 .warehouse-serial { width: 52px; color: var(--text-gray); font-weight: 700; font-variant-numeric: tabular-nums; }
+/* صف المستودع: كل خلية سطر واحد حتى ما يختلف ارتفاع الصفوف ويتشنّج التمرير،
+   وعمود المدة وحده بسطرين (تاريخ فوق، مدة تحت) بنفس ارتفاع الباقي. */
+#active-orders-body td { white-space: nowrap; padding: 8px 12px; }
+#active-orders-body td.warehouse-age { white-space: normal; line-height: 1.3; }
+.warehouse-age-date { font-size: 12.5px; font-weight: 700; color: var(--text-white); }
+.warehouse-age-live { font-size: 11.5px; color: var(--text-gray); font-variant-numeric: tabular-nums; }
+.warehouse-name { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+html.is-desktop[data-theme="gold"] .modal-overlay { backdrop-filter: blur(7px); -webkit-backdrop-filter: blur(7px); }
 @media (max-width: 640px) {
     .warehouse-summary { gap: 6px; }
-    .warehouse-stat { padding: 10px 8px; border-radius: 10px; }
+    .warehouse-stat { padding: 8px 6px; border-radius: 10px; }
     .warehouse-stat span { font-size: 11px; }
-    .warehouse-stat strong { font-size: 22px; }
-    .warehouse-stat-primary strong { font-size: 32px; }
+    .warehouse-stat strong { font-size: 20px; }
+    .warehouse-stat-primary strong { font-size: 30px; }
+}
+@media (max-width: 768px) {
+    #modal-active-orders .invoices-table td:nth-child(4) { flex: 1 1 50% !important; font-size: 12px !important; color: var(--text-gray) !important; font-weight: 600 !important; text-align: right !important; margin-top: 0 !important; }
+    #modal-active-orders .warehouse-name { max-width: 100%; }
 }
 #active-orders-body tr { cursor: pointer; }
 .invoices-table { width: 100%; text-align: right; border-collapse: collapse; }

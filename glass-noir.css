@@ -2057,10 +2057,12 @@ html.is-desktop [data-tooltip]::after {
 }
 
 html.is-desktop[data-theme="noir"] body::before { filter: none; }
+/* البلور رجع على حجاب النافذة: طبقة وحدة فوق خلفية ساكنة تُحسب مرة،
+   مو غباش لكل صف يُعاد كل إطار تمرير — الثقل كان من صفوف الجدول مو من هنا. */
 html.is-desktop[data-theme="noir"] .modal-overlay {
-    background: rgba(4, 6, 9, .42);
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
+    background: rgba(4, 6, 9, .35);
+    backdrop-filter: blur(7px) saturate(130%);
+    -webkit-backdrop-filter: blur(7px) saturate(130%);
 }
 html.is-desktop[data-theme="noir"] .modal-content {
     background: linear-gradient(135deg, rgba(248,250,252,.96), rgba(226,232,240,.94));

@@ -237,7 +237,7 @@ function makeVirtualTbody() {
     return {
         html: '',
         get innerHTML() { return this.html; },
-        set innerHTML(v) { this.html = v; },
+        set innerHTML(v) { this.writes = (this.writes || 0) + 1; this.html = v; },
         parentElement: null,
         getBoundingClientRect: () => ({ top: 100 }),
         querySelectorAll() {
@@ -331,14 +331,14 @@ test('virtual scrolling windows long lists without losing or duplicating a singl
     const firstWindow = ids();
     assert.ok(firstWindow.length < TOTAL, 'long list must be windowed, not fully rendered');
     assert.ok(firstWindow.length >= Math.ceil(VIEW_H / ROW_H), 'window must cover the viewport');
-    assert.equal(firstWindow[0], 'INV-' + (TOTAL - 1));
+    assert.equal(firstWindow[0], 'INV-0', 'newest order sits at the top');
     assert.equal(conserved(), TOTAL * ROW_H);
 
-    // التمرير للنهاية: آخر طلب لازم يظهر، وما ينقص ولا يتكرر شي.
+    // التمرير للنهاية: أقدم طلب (رقم 1) لازم يظهر بالأسفل، وما ينقص ولا يتكرر شي.
     scroller.scrollTop = scroller.scrollHeight - VIEW_H;
     scroller.handler(); flush();
     const lastWindow = ids();
-    assert.equal(lastWindow[lastWindow.length - 1], 'INV-0');
+    assert.equal(lastWindow[lastWindow.length - 1], 'INV-' + (TOTAL - 1));
     assert.equal(conserved(), TOTAL * ROW_H);
 
     // مسح كل المواضع: الاتحاد لازم يساوي القائمة كاملة بلا تكرار.
@@ -2232,7 +2232,7 @@ test('warehouse counters count pieces and preserve intake across partial deliver
     assert.equal(model.received, 14);
     assert.equal(model.current, 12);
     assert.equal(model.delivered, 8, 'latest delivery date counts once; intake date is not delivery date');
-    assert.deepEqual(Array.from(model.active, i => i.id), ['A', 'B', 'D']);
+    assert.deepEqual(Array.from(model.active, i => i.id), ['D', 'B', 'A'], 'newest first, oldest (serial 1) at the bottom');
     assert.deepEqual(Array.from(model.serials.values()), [1, 2, 3]);
     assert.equal(JSON.stringify(context.localData), before, 'building the model must not edit financial data');
     assert.equal(vm.runInContext('getWarehouseModel()', context), model, 'prepared model is reused');
@@ -2249,7 +2249,7 @@ test('warehouse counters count pieces and preserve intake across partial deliver
     assert.equal(nextDay.current, 7);
 });
 
-test('warehouse search keeps global oldest-first serials and summary counts', () => {
+test('warehouse search keeps stable serials with newest first and summary counts', () => {
     const context = warehouseContext();
     const tbody = makeVirtualTbody();
     const cells = Object.fromEntries(['warehouse-received-today', 'warehouse-current-pieces', 'warehouse-delivered-today'].map(id => [id, {}]));
@@ -2266,7 +2266,43 @@ test('warehouse search keeps global oldest-first serials and summary counts', ()
     assert.equal(cells['warehouse-delivered-today'].textContent, '8');
     query.value = '';
     context.window.renderActiveOrders();
-    assert.deepEqual([...tbody.html.matchAll(/data-order-id="([^"]+)"/g)].map(m => m[1]), ['A', 'B', 'D']);
+    assert.deepEqual([...tbody.html.matchAll(/data-order-id="([^"]+)"/g)].map(m => m[1]), ['D', 'B', 'A']);
+});
+
+test('unchanged cloud ticks never rebuild the warehouse DOM mid-scroll', () => {
+    const context = warehouseContext();
+    const tbody = makeVirtualTbody();
+    const cells = Object.fromEntries(['warehouse-received-today', 'warehouse-current-pieces', 'warehouse-delivered-today'].map(id => [id, {}]));
+    context.document = { getElementById(id) { return id === 'active-orders-body' ? tbody : id === 'active-search-text' ? { value: '' } : cells[id] || null; } };
+    context.window = { escapeHTML: v => String(v || ''), escapeJS: v => JSON.stringify(String(v || '')) };
+    context.asText = v => String(v == null ? '' : v);
+    context.money = v => String(v);
+    vm.createContext(context);
+    vm.runInContext(extractFunction('renderActiveOrders'), context);
+    context.window.renderActiveOrders();
+    assert.equal(tbody.writes, 1);
+    context.window.renderActiveOrders();
+    context.window.renderActiveOrders();
+    assert.equal(tbody.writes, 1, 'identical content must not touch the DOM again');
+    assert.equal(cells['warehouse-current-pieces'].textContent, '12', 'counters still refresh on skipped ticks');
+    context.localData.invoices.find(i => i.id === 'D').customer.paid = 999;
+    context.window.renderActiveOrders();
+    assert.equal(tbody.writes, 2, 'a real deposit change repaints');
+    assert.match(tbody.html, /999/);
+});
+
+test('invoice details expose phone, pickup, intake and a live minute age', () => {
+    for (const id of ['view-inv-phone-row', 'view-inv-phone', 'view-inv-pickup-row', 'view-inv-pickup', 'view-inv-age-row', 'view-inv-age']) {
+        assert.equal((html.match(new RegExp('id="' + id + '"', 'g')) || []).length, 1);
+    }
+    assert.match(appSource, /window\.viewInvoice[\s\S]*?view-inv-phone-row[\s\S]*?view-inv-pickup-row[\s\S]*?startAgeTicker\(\);/);
+    assert.match(appSource, /ageTicker = setInterval\(\(\) => \{[\s\S]*?data-age-ts[\s\S]*?\}, 30000\);/);
+    const context = warehouseContext();
+    const now = Date.now();
+    assert.equal(vm.runInContext(`formatAge(${now})`, context), 'أقل من دقيقة');
+    assert.equal(vm.runInContext(`formatAge(${now - 5 * 60000})`, context), '5 دقيقة');
+    assert.equal(vm.runInContext(`formatAge(${now - (2 * 60 + 7) * 60000})`, context), '2 س و7 د');
+    assert.equal(vm.runInContext(`formatAge(${now - (3 * 24 + 4) * 3600000})`, context), '3 يوم و4 س');
 });
 
 test('bootstrap prepares views once and does not dismiss until the local write completes', async () => {
@@ -2385,7 +2421,16 @@ test('warehouse hierarchy and light glass effects apply without removing actions
     for (const id of ['warehouse-received-today', 'warehouse-current-pieces', 'warehouse-delivered-today']) {
         assert.equal((html.match(new RegExp('id="' + id + '"', 'g')) || []).length, 1);
     }
-    assert.match(styleSource, /\.warehouse-stat-primary strong \{ font-size: 42px;/);
+    assert.match(styleSource, /\.warehouse-stat-primary strong \{ font-size: 36px;/);
+    assert.match(styleSource, /\.warehouse-stat \{[^}]*align-items: center; text-align: center;/);
+    assert.match(styleSource, /#active-orders-body td \{ white-space: nowrap;/);
+    assert.match(styleSource, /#active-orders-body td\.warehouse-age \{ white-space: normal;/);
+    assert.match(html, /<th>الاستلام والمدة<\/th>/);
+    assert.doesNotMatch(html.slice(html.indexOf('id="modal-active-orders"'), html.indexOf('id="modal-custom-confirm"')), /<th>رقم الهاتف<\/th>/);
+    assert.match(appSource, /active\.reverse\(\);/);
+    assert.match(appSource, /data-age-ts="\$\{ageTs\}"/);
+    assert.match(noirSource, /html\.is-desktop\[data-theme="noir"\] \.modal-overlay \{[^}]*backdrop-filter: blur\(7px\) saturate\(130%\);/);
+    assert.match(styleSource, /html\.is-desktop\[data-theme="gold"\] \.modal-overlay \{ backdrop-filter: blur\(7px\);/);
     assert.match(html, /<th scope="col">تسلسل<\/th>/);
     assert.match(noirSource, /html\.is-desktop\[data-theme="noir"\] \.invoices-table tbody tr,[\s\S]*?box-shadow: none !important;/);
     assert.match(noirSource, /html\.is-desktop\[data-theme="noir"\] body::before \{ filter: none; \}/);

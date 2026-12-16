@@ -2423,6 +2423,31 @@ window.viewInvoice = (id) => {
         document.getElementById('view-inv-customer-row').style.display = 'none';
     }
 
+    const phoneRow = document.getElementById('view-inv-phone-row');
+    if (invoice.customer?.phone) {
+        phoneRow.style.display = 'block';
+        document.getElementById('view-inv-phone').innerText = invoice.customer.phone;
+    } else phoneRow.style.display = 'none';
+
+    const pickupRow = document.getElementById('view-inv-pickup-row');
+    if (invoice.customer?.pickupDate) {
+        pickupRow.style.display = 'block';
+        document.getElementById('view-inv-pickup').innerText = invoice.customer.pickupDate + (invoice.customer.pickupTime ? ' ' + invoice.customer.pickupTime : '');
+    } else pickupRow.style.display = 'none';
+
+    const ageRow = document.getElementById('view-inv-age-row');
+    const ageEl = document.getElementById('view-inv-age');
+    if (invoice.type === 'active') {
+        const ts = num(invoice.timestamp) || Date.parse(invoice.date) || Date.now();
+        ageEl.dataset.ageTs = String(ts);
+        ageEl.innerText = formatAge(ts);
+        ageRow.style.display = 'block';
+        startAgeTicker();
+    } else {
+        ageRow.style.display = 'none';
+        delete ageEl.dataset.ageTs;
+    }
+
     const tbody = document.getElementById('view-inv-items');
     const rows = asList(invoice.items).map(item => `
         <tr>
@@ -2449,6 +2474,7 @@ window.openActiveOrders = () => {
     // وارتفاع الصف، والقياس مستحيل والنافذة مخفية. ماكو وميض لأن المتصفح
     // يرسم بعد انتهاء المهمة الواحدة.
     document.getElementById('modal-active-orders').style.display = 'flex';
+    startAgeTicker();
     window.renderActiveOrders();
 };
 
@@ -2461,6 +2487,7 @@ const vlists = new Map();
 const VLIST_OVERSCAN = 6;
 const VLIST_MIN = 40;
 let warehouseCache = null;
+let lastActiveSig = null;
 function getWarehouseModel() {
     const invoices = localData.invoices || [];
     const logs = localData.logs || [];
@@ -2494,8 +2521,36 @@ function getWarehouseModel() {
     }
     active.sort((a, b) => num(a.timestamp) - num(b.timestamp) || String(a.id).localeCompare(String(b.id)));
     const serials = new Map(active.map((inv, index) => [inv.id, index + 1]));
+    // الأحدث فوق، والأقدم (رقم 1) تحت — الترقيم يبقى ثابتاً مهما كان الفلتر.
+    active.reverse();
     warehouseCache = { invoices, logs, logCount: logs.length, today, active, serials, received, current, delivered };
     return warehouseCache;
+}
+
+function formatAge(ts) {
+    const minutes = Math.max(0, Math.floor((Date.now() - num(ts)) / 60000));
+    if (minutes < 1) return 'أقل من دقيقة';
+    if (minutes < 60) return minutes + ' دقيقة';
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return hours + ' س و' + (minutes % 60) + ' د';
+    return Math.floor(hours / 24) + ' يوم و' + (hours % 24) + ' س';
+}
+
+let ageTicker = 0;
+function startAgeTicker() {
+    if (ageTicker) return;
+    // تحديث نص المدة فقط (بلا إعادة رسم الجدول) حتى يبقى التمرير سلساً.
+    ageTicker = setInterval(() => {
+        if (document.getElementById('modal-active-orders')?.style.display === 'flex') {
+            document.querySelectorAll('#active-orders-body [data-age-ts]').forEach(el => {
+                el.textContent = formatAge(Number(el.dataset.ageTs));
+            });
+        }
+        const age = document.getElementById('view-inv-age');
+        if (age && age.dataset.ageTs && document.getElementById('modal-view-invoice')?.style.display === 'flex') {
+            age.textContent = formatAge(Number(age.dataset.ageTs));
+        }
+    }, 30000);
 }
 
 function findScrollParent(tbody) {
@@ -2616,26 +2671,34 @@ window.renderActiveOrders = () => {
         visible.push(inv);
     });
 
+    // إذا ما تغيّر شي معروض (نبضة سحابة بلا تعديل)، لا نلمس الـDOM أبداً:
+    // إعادة الرسم أثناء التمرير هي سبب التشنّج المفاجئ بالقائمة.
+    const sig = filterText + '|' + visible.map(inv => [inv.id, inv.dailyNumber, inv.total, inv.date,
+        inv.timestamp, inv.customer?.name, inv.customer?.phone, inv.customer?.paid,
+        inv.customer?.remaining, inv.customer?.pickupDate, inv.customer?.pickupTime].join(',')).join(';');
+    if (sig === lastActiveSig && tbody.innerHTML) return;
+    lastActiveSig = sig;
+
     const rowHTML = (inv) => {
         let custName = asText(inv.customer ? inv.customer.name : 'بدون اسم');
-        let custPhone = asText(inv.customer ? (inv.customer.phone || '-') : '-');
         let dailyStr = asText(inv.dailyNumber);
         let pickupInfo = (inv.customer && inv.customer.pickupDate) ? `${inv.customer.pickupDate} ${inv.customer.pickupTime || ''}` : 'غير محدد';
         let remaining = (inv.customer) ? inv.customer.remaining : inv.total;
         let deposit = (inv.customer) ? inv.customer.paid : 0;
         const safeInvoiceId = window.escapeHTML(inv.id);
+        const ageTs = num(inv.timestamp) || Date.parse(inv.date) || Date.now();
 
         return `
             <tr data-order-id="${safeInvoiceId}" title="اضغط لفتح التسليم واختيار الدفع">
                 <td class="warehouse-serial">${model.serials.get(inv.id)}</td>
                 <td style="font-weight: 900; font-size: 18px; color: var(--gold);">${highlight(dailyStr) || '-'}</td>
-                <td style="font-weight: bold;">${highlight(custName)}</td>
-                <td>${highlight(custPhone)}</td>
+                <td class="warehouse-name" style="font-weight: bold;" title="${window.escapeHTML(custName)}">${highlight(custName)}</td>
+                <td class="warehouse-age"><div class="warehouse-age-date">${window.escapeHTML(inv.date || '-')}</div><div class="warehouse-age-live" data-age-ts="${ageTs}">${formatAge(ageTs)}</div></td>
                 <td>${window.escapeHTML(pickupInfo)}</td>
                 <td style="font-weight:bold;">${money(inv.total)}</td>
                 <td style="color:var(--green-success);">${money(deposit)}</td>
                 <td style="color:var(--red-danger); font-weight:900;">${money(remaining)}</td>
-                <td>
+                <td class="warehouse-actions">
                     <i class="fa-solid fa-eye action-icon" style="color: var(--gold); font-size: 16px; margin: 0 5px;" onclick="window.viewInvoice(${window.escapeJS(inv.id)})" title="عرض التفاصيل بسرعة"></i>
                     <i class="fa-solid fa-pen action-icon" style="color: #4a90e2; font-size: 16px; margin: 0 5px;" onclick="window.editInvoice(${window.escapeJS(inv.id)})" title="تعديل القطع"></i>
                     <i class="fa-solid fa-trash action-icon" style="color: var(--red-danger); font-size: 16px; margin: 0 5px;" onclick="window.deleteInvoice(${window.escapeJS(inv.id)})" title="حذف وإلغاء الطلب"></i>
