@@ -18,6 +18,12 @@ const app = initializeApp(firebaseConfig);
 const database = getDatabase(app);
 const auth = getAuth(app);
 
+/* بداية احتساب محفظة الشركاء: 1 كانون الأول 2026. سجلات الأشهر السابقة تبقى
+   محفوظة بالسحابة مثل ما هي وما تنحذف، بس ما تدخل بالحساب. من هذا التاريخ
+   فصاعداً يتراكم الرصيد طبيعياً شهر فوق شهر بلا أي تغيير آخر. */
+const WALLET_EPOCH = new Date('2026-12-01T00:00:00').getTime();
+const inWalletEra = (ts) => Number(ts) >= WALLET_EPOCH;
+
 const ADMIN_PASSWORD_HASH_KEY = 'royal_admin_password_hash_v1';
 const NUMERIC_ADMIN_PASSWORD = '2003';
 const LEGACY_ADMIN_PASSWORD = 'ahmed2003';
@@ -3048,29 +3054,33 @@ window.updateAdminDashboard = () => {
 
     // ==========================================
     // --- الحسابات التراكمية للمحفظة (الشركاء) ---
+    // تحتسب من WALLET_EPOCH (1 كانون الأول 2026) فما فوق فقط
     // ==========================================
     let lifetimeSales = 0, lifetimeExpenses = 0;
 
     // 1. حساب المبيعات من الفواتير
     (localData.invoices || []).forEach(inv => {
+        if (!inWalletEra(inv.timestamp)) return;
         if (inv.type === 'active' || inv.type === 'archived') lifetimeSales += (inv.customer ? inv.customer.paid : 0);
         else if (inv.type === 'cash' || inv.type === 'electronic') lifetimeSales += inv.total;
     });
 
     // 2. حساب المبيعات من مسار الدفعات المستقلة (هذا كان الثقب الأسود)
     (localData.payments || []).forEach(pay => {
+        if (!inWalletEra(pay.timestamp)) return;
         if (pay.type === 'إلغاء اشتراك VIP') lifetimeSales -= pay.amount;
         else lifetimeSales += pay.amount;
     });
-    
+
     // 3. المصروفات
-    (localData.expenses || []).forEach(e => lifetimeExpenses += e.amount);
+    (localData.expenses || []).forEach(e => { if (inWalletEra(e.timestamp)) lifetimeExpenses += e.amount; });
 
     let lifetimeNetProfit = lifetimeSales - lifetimeExpenses;
     let baseShare = lifetimeNetProfit / 2;
     let razaqBal = baseShare, shabaBal = baseShare;
 
     (localData.partnerTx || []).forEach(tx => {
+        if (!inWalletEra(tx.timestamp)) return;
         if(tx.account === 'أحمد رزاق العامري') {
             if(tx.type === 'إيداع') razaqBal += tx.amount; else razaqBal -= tx.amount;
         } else if(tx.account === 'أحمد شاكر شبع') {
@@ -3091,40 +3101,39 @@ window.updateAdminDashboard = () => {
 
     const walletTbody = document.getElementById('wallet-transactions-body');
     if(walletTbody) {
-        walletTbody.innerHTML = '';
-        const sortedTx = [...(localData.partnerTx || [])].sort((a,b) => b.timestamp - a.timestamp);
-        
+        const sortedTx = (localData.partnerTx || []).filter(tx => inWalletEra(tx.timestamp)).sort((a,b) => b.timestamp - a.timestamp);
+
         const getHistoricalBal = (acc, ts) => {
             let tS = 0, tE = 0;
             (localData.invoices || []).forEach(i => {
-                if(i.timestamp <= ts) {
+                if(inWalletEra(i.timestamp) && i.timestamp <= ts) {
                     if (i.type === 'active' || i.type === 'archived') tS += (i.customer ? i.customer.paid : 0);
                     else if (i.type === 'cash' || i.type === 'electronic') tS += i.total;
                 }
             });
-            (localData.payments || []).forEach(p => { 
-                if(p.timestamp <= ts) {
+            (localData.payments || []).forEach(p => {
+                if(inWalletEra(p.timestamp) && p.timestamp <= ts) {
                     if (p.type === 'إلغاء اشتراك VIP') tS -= p.amount;
                     else tS += p.amount;
                 }
             });
-            (localData.expenses || []).forEach(e => { if(e.timestamp <= ts) tE += e.amount; });
-            
+            (localData.expenses || []).forEach(e => { if(inWalletEra(e.timestamp) && e.timestamp <= ts) tE += e.amount; });
+
             let histBal = (tS - tE) / 2;
             (localData.partnerTx || []).forEach(t => {
-                if(t.account === acc && t.timestamp <= ts) {
+                if(t.account === acc && inWalletEra(t.timestamp) && t.timestamp <= ts) {
                     if(t.type === 'إيداع') histBal += t.amount; else histBal -= t.amount;
                 }
             });
             return histBal;
         };
 
-        sortedTx.forEach(tx => {
+        const txRows = sortedTx.map(tx => {
             let typeColor = tx.type === 'إيداع' ? 'var(--green-success)' : 'var(--red-danger)';
             let icon = tx.type === 'إيداع' ? 'fa-arrow-down' : 'fa-arrow-up';
             let histBal = getHistoricalBal(tx.account, tx.timestamp);
-            
-            walletTbody.innerHTML += `<tr>
+
+            return `<tr>
                 <td style="font-size:13px; color:var(--text-gray);">${window.plainText(tx.date)} <br> ${window.plainText(tx.time)}</td>
                 <td style="font-weight:bold;">${window.plainText(tx.account)}</td>
                 <td><span style="color:${typeColor}; font-weight:bold; background:rgba(0,0,0,0.3); padding:4px 8px; border-radius:5px;"><i class="fa-solid ${icon}"></i> ${window.plainText(tx.type)}</span></td>
@@ -3133,6 +3142,7 @@ window.updateAdminDashboard = () => {
                 <td style="font-weight:900; color:${histBal >= 0 ? 'var(--green-success)' : 'var(--red-danger)'};" dir="ltr">${histBal.toLocaleString()}</td>
             </tr>`;
         });
+        walletTbody.innerHTML = txRows.join('');
     }
 }; // هنا تنتهي دالة الـ AdminDashboard بشكل صحيح تماماً
 

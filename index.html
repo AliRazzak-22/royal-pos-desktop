@@ -92,12 +92,7 @@
         </button>
     </div>
     <script>
-        window.setTimeout(function () {
-            var splash = document.getElementById('loading-screen');
-            if (!splash || splash.style.display === 'none' || splash.classList.contains('is-leaving')) return;
-            splash.classList.add('is-leaving');
-            window.setTimeout(function () { splash.style.display = 'none'; }, 500);
-        }, 4000);
+        window.royalBootstrapState = { stage: 'starting', progress: 0, ready: false };
     </script>
 
     <!-- الشاشة الرئيسية (اختيار الحساب) -->
@@ -399,6 +394,10 @@
                 <!-- قسم المحفظة (الشركاء) -->
                 <div id="admin-wallet" class="admin-section">
                     <h2 style="margin-bottom:30px; color:var(--gold);"><i class="fa-solid fa-wallet"></i> المحفظة (أرصدة الشركاء وحركة الأموال)</h2>
+                    <div style="display:inline-flex; align-items:center; gap:10px; margin:-14px 0 26px; padding:9px 16px; border:1px solid var(--light-gray); border-radius:999px; color:var(--text-gray); font-size:13.5px; background:rgba(0,0,0,0.18);">
+                        <i class="fa-solid fa-calendar-day" style="color:var(--gold);"></i>
+                        <span>الاحتساب يبدأ من <b style="color:var(--gold);">1 كانون الأول 2026</b> — سجلات الأشهر السابقة محفوظة كما هي ولا تدخل في الرصيد</span>
+                    </div>
                     
                     <div class="stats-grid" style="grid-template-columns: 1fr 1fr; gap: 30px;">
                         <!-- بطاقة أحمد رزاق -->
@@ -406,7 +405,7 @@
                             <i class="fa-solid fa-user-tie stat-icon" style="color: #4a90e2; font-size: 50px;"></i>
                             <div class="stat-title" style="color: #fff; font-size: 20px; font-weight: bold;">أحمد رزاق العامري</div>
                             <div class="stat-value" id="wallet-ahmed-razaq" style="color: #4a90e2; font-size: 36px; margin-top: 15px; direction: ltr;">0 د.ع</div>
-                            <div style="color:var(--text-gray); font-size: 14px; margin-top: 10px;">الرصيد الفعلي (بناءً على التراكمي)</div>
+                            <div style="color:var(--text-gray); font-size: 14px; margin-top: 10px;">الرصيد الفعلي (تراكمي من 1 كانون الأول 2026)</div>
                         </div>
                         
                         <!-- بطاقة أحمد شبع -->
@@ -414,7 +413,7 @@
                             <i class="fa-solid fa-user-tie stat-icon" style="color: var(--green-success); font-size: 50px;"></i>
                             <div class="stat-title" style="color: #fff; font-size: 20px; font-weight: bold;">أحمد شاكر شبع</div>
                             <div class="stat-value" id="wallet-ahmed-shaba" style="color: var(--green-success); font-size: 36px; margin-top: 15px; direction: ltr;">0 د.ع</div>
-                            <div style="color:var(--text-gray); font-size: 14px; margin-top: 10px;">الرصيد الفعلي (بناءً على التراكمي)</div>
+                            <div style="color:var(--text-gray); font-size: 14px; margin-top: 10px;">الرصيد الفعلي (تراكمي من 1 كانون الأول 2026)</div>
                         </div>
                     </div>
 
@@ -742,6 +741,7 @@
     <!-- 1. تسجيل دخول الآدمن -->
     <div id="modal-admin-login" class="modal-overlay" data-shared-login="1">
         <div class="modal-content">
+            <button type="button" class="admin-login-close" aria-label="إغلاق" title="إغلاق" onclick="window.closeModals()"><i class="fa-solid fa-xmark"></i></button>
             <div class="modal-title"><i class="fa-solid fa-crown"></i> تسجيل دخول إدارة رويال</div>
             <div class="input-group">
                 <label>كلمة المرور</label>
@@ -916,6 +916,7 @@
                 <thead><tr><th>الوقت</th><th>اسم الزبون</th><th>النوع</th><th>المبلغ</th><th>إجراءات</th></tr></thead>
                 <tbody id="invoices-list-body"></tbody>
             </table>
+            <div id="inv-cap-notice" style="display:none; margin-top:12px; padding:10px 14px; border:1px solid var(--light-gray); border-radius:10px; color:var(--text-gray); font-size:13px; text-align:center;"></div>
             <div class="modal-actions">
                 <button class="btn btn-cancel" style="width:100%" onclick="window.closeModals()">إغلاق</button>
             </div>
@@ -961,6 +962,20 @@
     <div id="modal-active-orders" class="modal-overlay">
         <div class="modal-content invoices-list-modal" style="max-width: 1000px;">
             <div class="modal-title"><i class="fa-solid fa-box-open"></i> مستودع الاستلام (الطلبات قيد الانتظار)</div>
+            <div class="warehouse-summary" role="group" aria-label="إحصائيات قطع المستودع">
+                <div class="warehouse-stat">
+                    <span><i class="fa-solid fa-arrow-down" aria-hidden="true"></i> قطع استُلمت اليوم</span>
+                    <strong id="warehouse-received-today">0</strong>
+                </div>
+                <div class="warehouse-stat warehouse-stat-primary">
+                    <span><i class="fa-solid fa-box-open" aria-hidden="true"></i> القطع الموجودة حالياً</span>
+                    <strong id="warehouse-current-pieces">0</strong>
+                </div>
+                <div class="warehouse-stat">
+                    <span><i class="fa-solid fa-check" aria-hidden="true"></i> قطع سُلّمت اليوم</span>
+                    <strong id="warehouse-delivered-today">0</strong>
+                </div>
+            </div>
             <div class="admin-filters" style="margin-bottom:20px;">
                 <input type="text" id="active-search-text" class="note-input" style="flex: 2;" placeholder="ابحث برقم الطلب اليومي، اسم الزبون، أو رقم الهاتف..." onkeyup="window.searchActiveOrders()">
             </div>
@@ -968,6 +983,7 @@
                 <table class="invoices-table">
                     <thead>
                         <tr>
+                            <th scope="col">تسلسل</th>
                             <th style="color:var(--text-white);">رقم الطلب</th>
                             <th>الزبون</th>
                             <th>رقم الهاتف</th>
@@ -1012,7 +1028,7 @@
                 <input type="text" id="new-srv-name" placeholder="أدخل اسم القطعة...">
             </div>
             <div class="input-group">
-                <label>اختر أيقونة مناسبة (اللوكو)</label>
+                <label>اختر أيقونة مناسبة (اللوكو) — وللقطع النادرة تكدر تضيف لوغو مخصص بيطلع بنفس الشكل</label>
                 <div class="icon-picker-grid" id="icon-picker"></div>
                 <input type="hidden" id="new-srv-icon" value="fa-shirt">
             </div>
@@ -1162,13 +1178,48 @@
             <div class="modal-title" style="color: var(--gold);"><i class="fa-solid fa-handshake"></i> إتمام تسليم الطلب</div>
             <p style="font-size: 18px; margin-bottom: 10px;">المبلغ المتبقي للدفع:</p>
             <div style="font-size: 30px; font-weight: 900; color: var(--red-danger); margin-bottom: 25px;"><span id="pickup-amount-display">0</span> د.ع</div>
+            <div id="pickup-vip-info" style="display:none; text-align:center; font-size:14px; line-height:1.7; margin-bottom:14px; padding:12px; border-radius:12px; background:linear-gradient(135deg, rgba(212,175,55,.18), rgba(212,175,55,.06)); border:1px solid var(--gold); color:var(--text-white);"></div>
             <p style="margin-bottom: 15px; color: var(--text-gray);">اختر طريقة الدفع للمبلغ المتبقي:</p>
             <div class="modal-actions" style="flex-direction: column; gap: 10px;">
-                <button class="btn btn-cash" style="width: 100%;" onclick="window.finalizePickup('cash')"><i class="fa-solid fa-money-bill"></i> نقدي (كاش)</button>
-                <button class="btn btn-electronic" style="width: 100%;" onclick="window.finalizePickup('electronic')"><i class="fa-solid fa-credit-card"></i> إلكتروني</button>
-                <button class="btn btn-credit" style="width: 100%;" onclick="window.finalizePickup('credit')"><i class="fa-solid fa-address-book"></i> آجل (ذمة)</button>
-                <button class="btn btn-confirm" style="width: 100%; background: var(--gold-gradient); color: #000;" onclick="window.openPickupSubscription()"><i class="fa-solid fa-gem"></i> عبر إشتراك (باقة VIP)</button>
-                <button class="btn btn-cancel" style="width: 100%; margin-top: 10px;" onclick="window.closeModals()">إلغاء ورجوع للمستودع</button>
+                <button id="pickup-btn-cash" class="btn btn-cash" style="width: 100%;" onclick="window.finalizePickup('cash')"><i class="fa-solid fa-money-bill"></i> نقدي (كاش)</button>
+                <button id="pickup-btn-electronic" class="btn btn-electronic" style="width: 100%;" onclick="window.finalizePickup('electronic')"><i class="fa-solid fa-credit-card"></i> إلكتروني</button>
+                <button id="pickup-btn-credit" class="btn btn-credit" style="width: 100%;" onclick="window.finalizePickup('credit')"><i class="fa-solid fa-address-book"></i> آجل (ذمة)</button>
+                <button id="pickup-btn-sub" class="btn btn-confirm" style="width: 100%; background: var(--gold-gradient); color: #000;" onclick="window.openPickupSubscription()"><i class="fa-solid fa-gem"></i> عبر إشتراك (باقة VIP)</button>
+                <button id="pickup-btn-partial" class="btn" style="width: 100%; background:rgba(74,144,226,.14); color:#4a90e2; border:1px solid #4a90e2;" onclick="window.openPartialDelivery()"><i class="fa-solid fa-scissors"></i> التسليم الجزئي (تقسيم الطلب)</button>
+                <button id="pickup-btn-cancel" class="btn btn-cancel" style="width: 100%; margin-top: 10px;" onclick="window.closeModals()">إلغاء ورجوع للمستودع</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 14ب. نافذة التسليم الجزئي (تقسيم الطلب إلى دفعتين) -->
+    <div id="modal-partial-delivery" class="modal-overlay" style="z-index: 3700;">
+        <div class="modal-content" style="max-width: 580px;">
+            <div class="modal-title" style="color:#4a90e2;"><i class="fa-solid fa-scissors"></i> التسليم الجزئي — تقسيم الطلب</div>
+            <p style="text-align:center; color:var(--text-gray); font-size:13px; margin-bottom:10px;">حدّد عدد القطع التي سيسلّمها الزبون الآن. المتبقي يبقى في مستودع الاستلام بنفس الاسم ورقم الطلب.</p>
+            <div style="max-height:42vh; overflow-y:auto; border:1px solid rgba(255,255,255,.12); border-radius:10px; padding:4px; margin-bottom:12px;">
+                <table class="invoices-table" style="width:100%;">
+                    <thead><tr><th>القطعة / الخدمة</th><th>السعر</th><th>العدد</th><th>يُسلَّم الآن</th></tr></thead>
+                    <tbody id="partial-items-body"></tbody>
+                </table>
+            </div>
+            <div id="partial-deposit-box" style="display:none; margin-bottom:12px; padding:12px; border-radius:12px; background:rgba(212,175,55,.1); border:1px solid var(--gold);">
+                <div style="font-weight:bold; color:var(--gold); margin-bottom:8px; text-align:center;"><i class="fa-solid fa-hand-holding-dollar"></i> على الطلب عربون: <span id="partial-deposit-amount">0</span> د.ع — أين تحتسبه؟</div>
+                <div style="display:flex; gap:8px;">
+                    <button type="button" id="partial-dep-first" class="btn" style="flex:1; background:var(--gold); color:#000; font-weight:bold;" onclick="window.setPartialDeposit('first')">ضمن الدفعة الأولى</button>
+                    <button type="button" id="partial-dep-second" class="btn" style="flex:1; background:rgba(255,255,255,.1); color:var(--text-white); border:1px solid var(--gold);" onclick="window.setPartialDeposit('second')">أجّله للدفعة الثانية</button>
+                </div>
+            </div>
+            <div style="text-align:center; margin-bottom:12px; padding:10px; border-radius:10px; background:rgba(255,255,255,.05);">
+                <div style="color:var(--text-gray); font-size:14px;">مجموع الدفعة الأولى (القطع المُسلَّمة): <b id="partial-first-total" style="color:var(--green-success); font-size:22px;">0</b> د.ع</div>
+                <div style="color:var(--text-gray); font-size:13px; margin-top:4px;">المتبقي للدفعة الثانية: <b id="partial-second-total" style="color:var(--red-danger); font-size:16px;">0</b> د.ع</div>
+                <div id="partial-due-now" style="margin-top:6px; font-size:15px; color:var(--gold); font-weight:bold;"></div>
+            </div>
+            <div class="modal-actions" style="flex-direction:column; gap:8px;">
+                <button id="partial-pay-sub" class="btn" style="display:none; width:100%; background:var(--gold-gradient); color:#000; font-weight:bold;" onclick="window.confirmPartialDelivery('subscription')"><i class="fa-solid fa-gem"></i> تسليم الدفعة الأولى — عبر الباقة (VIP)</button>
+                <button class="btn btn-cash" style="width:100%;" onclick="window.confirmPartialDelivery('cash')"><i class="fa-solid fa-money-bill"></i> تسليم الدفعة الأولى — نقدي (كاش)</button>
+                <button class="btn btn-electronic" style="width:100%;" onclick="window.confirmPartialDelivery('electronic')"><i class="fa-solid fa-credit-card"></i> تسليم الدفعة الأولى — إلكتروني</button>
+                <button class="btn btn-credit" style="width:100%;" onclick="window.confirmPartialDelivery('credit')"><i class="fa-solid fa-address-book"></i> تسليم الدفعة الأولى — آجل (ذمة)</button>
+                <button class="btn btn-cancel" style="width:100%; margin-top:6px;" onclick="window.closePartialDelivery()">رجوع للمستودع</button>
             </div>
         </div>
     </div>
@@ -1325,6 +1376,15 @@
             <div id="edit-sub-upgrade-warning" style="display:none; color:var(--green-success); margin-bottom:15px; text-align:center; font-weight:bold; background:rgba(46, 213, 115, 0.1); padding:10px; border-radius:8px; border:1px solid var(--green-success);">
                 سيتم سحب مبلغ كاش: <span id="edit-sub-diff" style="font-size:20px;">0</span> د.ع كفرق للترقية.
             </div>
+            <div class="input-group" style="border-top:1px solid rgba(255,255,255,.12); padding-top:12px; margin-top:4px;">
+                <label><i class="fa-solid fa-wallet" style="color:var(--gold);"></i> الرصيد المتبقي للباقة (د.ع)</label>
+                <div style="display:flex; gap:14px; justify-content:center; margin-bottom:8px; font-size:13px; color:var(--text-gray);">
+                    <span>الحالي: <b id="edit-sub-balance-now" style="color:var(--gold); font-size:15px;">0</b></span>
+                    <span>الأقصى (قيمة الباقة): <b id="edit-sub-balance-max" style="color:var(--green-success); font-size:15px;">0</b></span>
+                </div>
+                <input type="number" id="edit-sub-balance-input" min="0" step="500" inputmode="numeric" style="font-weight:bold; padding:12px; text-align:center; font-size:18px; color:var(--gold);">
+                <div style="font-size:12px; color:var(--text-gray); margin-top:6px; text-align:center;">عدّل الرصيد يدوياً بالرفع أو الخفض (من 0 حتى قيمة الباقة). يُحفظ التعديل في السجل ولا يمس قيمة الباقة الأصلية.</div>
+            </div>
             <div class="modal-actions">
                 <button class="btn btn-confirm" style="background:#f39c12; color:#fff;" onclick="window.saveEditedSub()">حفظ التعديلات</button>
                 <button class="btn btn-cancel" onclick="document.getElementById('modal-edit-sub').style.display='none'">إلغاء</button>
@@ -1393,6 +1453,7 @@
     <script src="glass-motion.js"></script>
 
     <script src="royal-runtime.js"></script>
+    <script src="custom-logos.js"></script>
     <script defer src="royal-login.js"></script>
 
     <!-- استدعاء ملف الجافاسكريبت كـ Module لدعم Firebase -->

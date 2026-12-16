@@ -76,7 +76,7 @@
         } catch (e) {}
         var royalMobileLayer = document.createElement('script');
         royalMobileLayer.type = 'module';
-        royalMobileLayer.src = 'mobile-shell.js?v=20261130h';
+        royalMobileLayer.src = 'mobile-shell.js?v=20261215a';
         document.head.appendChild(royalMobileLayer);
         var royalGlassLayer = document.createElement('script');
         royalGlassLayer.type = 'module';
@@ -868,6 +868,10 @@
                 <!-- قسم المحفظة (الشركاء) -->
                 <div id="admin-wallet" class="admin-section">
                     <h2 style="margin-bottom:30px; color:var(--gold);"><i class="fa-solid fa-wallet"></i> المحفظة (أرصدة الشركاء وحركة الأموال)</h2>
+                    <div style="display:flex; align-items:center; gap:10px; margin:-14px 0 22px; padding:10px 14px; border:1px solid var(--light-gray); border-radius:14px; color:var(--text-gray); font-size:12.5px; line-height:1.7; background:rgba(0,0,0,0.18);">
+                        <i class="fa-solid fa-calendar-day" style="color:var(--gold);"></i>
+                        <span>الاحتساب يبدأ من <b style="color:var(--gold);">1 كانون الأول 2026</b> — سجلات الأشهر السابقة محفوظة كما هي ولا تدخل في الرصيد</span>
+                    </div>
                     
                     <div class="stats-grid" style="grid-template-columns: 1fr 1fr; gap: 30px;">
                         <!-- بطاقة أحمد رزاق -->
@@ -875,7 +879,7 @@
                             <i class="fa-solid fa-user-tie stat-icon" style="color: #4a90e2; font-size: 50px;"></i>
                             <div class="stat-title" style="color: #fff; font-size: 20px; font-weight: bold;">أحمد رزاق العامري</div>
                             <div class="stat-value" id="wallet-ahmed-razaq" style="color: #4a90e2; font-size: 36px; margin-top: 15px; direction: ltr;">0 د.ع</div>
-                            <div style="color:var(--text-gray); font-size: 14px; margin-top: 10px;">الرصيد الفعلي (بناءً على التراكمي)</div>
+                            <div style="color:var(--text-gray); font-size: 14px; margin-top: 10px;">الرصيد الفعلي (تراكمي من 1 كانون الأول 2026)</div>
                         </div>
                         
                         <!-- بطاقة أحمد شبع -->
@@ -883,7 +887,7 @@
                             <i class="fa-solid fa-user-tie stat-icon" style="color: var(--green-success); font-size: 50px;"></i>
                             <div class="stat-title" style="color: #fff; font-size: 20px; font-weight: bold;">أحمد شاكر شبع</div>
                             <div class="stat-value" id="wallet-ahmed-shaba" style="color: var(--green-success); font-size: 36px; margin-top: 15px; direction: ltr;">0 د.ع</div>
-                            <div style="color:var(--text-gray); font-size: 14px; margin-top: 10px;">الرصيد الفعلي (بناءً على التراكمي)</div>
+                            <div style="color:var(--text-gray); font-size: 14px; margin-top: 10px;">الرصيد الفعلي (تراكمي من 1 كانون الأول 2026)</div>
                         </div>
                     </div>
 
@@ -1930,6 +1934,6 @@
     <script defer src="vendor/Sortable.min.js"></script>
     
     <!-- استدعاء ملف الجافاسكريبت كـ Module لدعم Firebase -->
-    <script type="module" src="app.js?v=20261130g"></script>
+    <script type="module" src="app.js?v=20261215a"></script>
 </body>
 </html>

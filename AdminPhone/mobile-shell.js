@@ -7462,6 +7462,10 @@ html.is-mobile body.rg-light .modal-overlay:not(#modal-admin-login) .modal-conte
        كل ما هنا قراءة من جسر royalDataRead نفسه الذي ترسم منه بطاقتا الشريكين،
        وبالمعادلة نفسها حرفياً في app.js — لا حساب موازٍ يخالف الأرقام المعروضة. */
     const WB_ACCOUNTS = ['أحمد رزاق العامري', 'أحمد شاكر شبع'];
+    /* نفس بداية احتساب المحفظة في app.js (WALLET_EPOCH). لازم تبقى مطابقة
+       حرفياً حتى لا يختلف كشف الأرصدة عن بطاقتي الشريكين. */
+    const WALLET_EPOCH = new Date('2026-12-01T00:00:00').getTime();
+    const inWalletEra = (ts) => Number(ts) >= WALLET_EPOCH;
     let wbEscBound = null;
 
     function walletFigures() {
@@ -7469,23 +7473,23 @@ html.is-mobile body.rg-light .modal-overlay:not(#modal-admin-login) .modal-conte
         const num = (v) => { const n = Number(v); return isFinite(n) ? n : 0; };
         let sales = 0, expenses = 0;
         (data.invoices || []).forEach((inv) => {
-            if (!inv) return;
+            if (!inv || !inWalletEra(inv.timestamp)) return;
             if (inv.type === 'active' || inv.type === 'archived') sales += num(inv.customer && inv.customer.paid);
             else if (inv.type === 'cash' || inv.type === 'electronic') sales += num(inv.total);
         });
         (data.payments || []).forEach((p) => {
-            if (!p) return;
+            if (!p || !inWalletEra(p.timestamp)) return;
             if (p.type === 'إلغاء اشتراك VIP') sales -= num(p.amount);
             else sales += num(p.amount);
         });
-        (data.expenses || []).forEach((e) => { if (e) expenses += num(e.amount); });
+        (data.expenses || []).forEach((e) => { if (e && inWalletEra(e.timestamp)) expenses += num(e.amount); });
         const net = sales - expenses;
         const share = net / 2;
         const acc = {};
         WB_ACCOUNTS.forEach((name) => { acc[name] = { dep: 0, wd: 0, n: 0 }; });
         (data.partnerTx || []).forEach((t) => {
             const a = t && acc[t.account];
-            if (!a) return;
+            if (!a || !inWalletEra(t.timestamp)) return;
             if (t.type === 'إيداع') a.dep += num(t.amount); else a.wd += num(t.amount);
             a.n += 1;
         });
@@ -7538,7 +7542,7 @@ html.is-mobile body.rg-light .modal-overlay:not(#modal-admin-login) .modal-conte
                 '<div class="m-wb-grip"></div>' +
                 '<div class="m-wb-head">' +
                     '<div><h3><i class="fa-solid fa-scale-balanced"></i> كشف الأرصدة</h3>' +
-                    '<small>كيف تكوّن رقم كل شريك</small></div>' +
+                    '<small>كيف تكوّن رقم كل شريك · منذ 1 كانون الأول 2026</small></div>' +
                     '<button type="button" class="m-wb-x" aria-label="إغلاق"><i class="fa-solid fa-xmark"></i></button>' +
                 '</div>' +
                 '<div class="m-wb-body">' +
@@ -7551,6 +7555,7 @@ html.is-mobile body.rg-light .modal-overlay:not(#modal-admin-login) .modal-conte
                     wbAccRow(WB_ACCOUNTS[0], f) +
                     wbAccRow(WB_ACCOUNTS[1], f) +
                     '<div class="m-wb-note">الرصيد الفعلي = نصف صافي الربح التراكمي + الإيداعات − السحوبات. ' +
+                    'الاحتساب يبدأ من 1 كانون الأول 2026 وما بعده؛ سجلات الأشهر السابقة محفوظة كما هي ولا تدخل في الرصيد. ' +
                     'الأرقام تُقرأ من نفس بيانات السحابة التي ترسم منها البطاقات أعلاه، بلا أي كتابة.</div>' +
                 '</div>' +
             '</div>';

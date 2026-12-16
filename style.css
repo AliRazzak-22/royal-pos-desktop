@@ -35,6 +35,35 @@ body { background-color: var(--black-bg); color: var(--text-white); overflow: hi
 button { cursor: pointer; border: none; outline: none; transition: var(--transition); }
 input, select { outline: none; }
 
+/* زر X لإغلاق نافذة رمز الآدمن ( surface) — ظاهر في الستايل الذهبي والزجاجي الداكن،
+   ويختفي تلقائياً في قفل الشاشة على الجوال حيث تتولى منظومة الدخول أمرها. */
+#modal-admin-login .modal-content { position: relative; }
+#modal-admin-login .admin-login-close {
+    position: absolute; top: 10px; left: 12px; z-index: 6;
+    width: 34px; height: 34px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 16px; line-height: 1; cursor: pointer;
+    background: rgba(0, 0, 0, .28); color: #fff;
+    border: 1px solid rgba(255, 255, 255, .38);
+    transition: background .2s ease, transform .2s ease, color .2s ease;
+}
+#modal-admin-login .admin-login-close:hover { background: var(--red-danger); color: #fff; transform: scale(1.08); }
+#modal-admin-login.m-lock-screen .admin-login-close { display: none; }
+
+/* تمييز خيار الباقة (VIP) حين يكون الزبون مشتركاً — يُرفع للأعلى في نافذة التسليم */
+#modal-pickup-payment .pickup-vip-highlight {
+    box-shadow: 0 0 0 2px var(--gold), 0 10px 26px rgba(212, 175, 55, .45);
+    font-weight: 900;
+    position: relative;
+}
+#modal-pickup-payment .pickup-vip-highlight::after {
+    content: "★ الخيار الموصى";
+    position: absolute; top: -10px; inset-inline-end: 12px;
+    font-size: 11px; font-weight: 800; line-height: 1;
+    background: var(--gold); color: #000;
+    padding: 3px 8px; border-radius: 999px;
+}
+
 /* تطبيق الخط المالي الحديث على الأرقام والمبالغ فقط */
 .stat-value, .daily-sales-counter span, #cart-total-num, .animated-amount, 
 .srv-btn .price, .discount-input-elegant, .package-details,
@@ -67,7 +96,7 @@ input, select { outline: none; }
 .splash-brand { color: var(--text-white); font-size: clamp(30px, 4vw, 42px); font-weight: 900; letter-spacing: .5px; line-height: 1.3; }
 .splash-tagline { margin-top: 6px; color: var(--text-gray); font-size: 14px; font-weight: 600; letter-spacing: .3px; }
 .splash-progress { width: min(230px, 62vw); height: 3px; margin-top: 30px; overflow: hidden; border-radius: 999px; background: rgba(255,255,255,.09); }
-.splash-progress span { display: block; width: 42%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, transparent, var(--gold), #f3e5ab, var(--gold), transparent); box-shadow: 0 0 14px rgba(212,175,55,.5); animation: splashProgress 1.5s ease-in-out infinite; }
+.splash-progress span { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--gold); transition: width .18s ease; }
 .splash-status { min-height: 20px; margin-top: 12px; color: var(--text-gray); font-size: 12px; }
 .splash-refresh { display: grid; place-items: center; width: 38px; height: 38px; margin-top: 14px; border-radius: 50%; border: 1px solid rgba(212,175,55,.28); background: rgba(255,255,255,.04); color: var(--gold); font-size: 14px; }
 .splash-refresh:hover { background: rgba(212,175,55,.12); border-color: var(--gold); transform: rotate(-12deg); }
@@ -366,6 +395,8 @@ html.is-mobile .window-controls { display: none; }
 .item-cell:hover { border-color: var(--gold); transform: translateY(-5px); box-shadow: 0 10px 20px rgba(0,0,0,0.4); }
 .item-icon { font-size: 35px; color: var(--text-white); transition: var(--transition); }
 .item-cell:hover .item-icon { color: var(--gold); transform: scale(1.1); }
+/* اللوغوات المضافة (SVG) تأخذ نفس حجم وستايل وتأثير أيقونة المكتبة تماماً: 1em + currentColor، فتتلوّن وتتكبّر مع الـ hover مثلها */
+svg.item-icon { display: inline-block; vertical-align: middle; width: 1em; height: 1em; }
 .item-name { font-size: 16px; font-weight: 700; }
 
 /* القوائم المنبثقة (Modals) - الزجاج المغشى الفاخر */
@@ -439,6 +470,22 @@ html.is-mobile .window-controls { display: none; }
 /* جدول الفواتير السابقة */
 .invoices-list-modal { max-width: 900px; max-height: 80vh; overflow-y: auto; }
 .active-orders-table-wrapper { width: 100%; overflow-x: auto; }
+html.is-desktop[data-theme="gold"] #modal-active-orders .modal-content { background: rgba(26,26,26,.96); }
+.warehouse-summary { display: grid; grid-template-columns: 1fr 1.3fr 1fr; align-items: stretch; gap: 12px; margin: 0 0 20px; }
+.warehouse-stat { display: flex; flex-direction: column; justify-content: center; gap: 8px; padding: 16px 18px; border: 1px solid var(--light-gray); border-radius: 14px; background: rgba(255,255,255,.035); }
+.warehouse-stat span { color: var(--text-gray); font-size: 13px; }
+.warehouse-stat span i { margin-left: 6px; color: var(--gold); }
+.warehouse-stat strong { font-size: 28px; line-height: 1.2; color: var(--text-white); font-variant-numeric: tabular-nums; }
+.warehouse-stat-primary { border-color: var(--gold); background: linear-gradient(135deg, rgba(212,175,55,.14), rgba(212,175,55,.035)); }
+.warehouse-stat-primary strong { font-size: 42px; color: var(--gold); }
+.warehouse-serial { width: 52px; color: var(--text-gray); font-weight: 700; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+    .warehouse-summary { gap: 6px; }
+    .warehouse-stat { padding: 10px 8px; border-radius: 10px; }
+    .warehouse-stat span { font-size: 11px; }
+    .warehouse-stat strong { font-size: 22px; }
+    .warehouse-stat-primary strong { font-size: 32px; }
+}
 #active-orders-body tr { cursor: pointer; }
 .invoices-table { width: 100%; text-align: right; border-collapse: collapse; }
 .invoices-table th, .invoices-table td { padding: 12px; border-bottom: 1px solid var(--light-gray); }
@@ -1110,3 +1157,28 @@ html[data-theme="noir"] .revert-delivery-icon:hover { color: #ffffff; }
 /* تطابق مع الزجاجي + خفّة: إيقاف التحريك اللانهائي لتدرّج إجمالي السلة
    (كان يعيد رسم النص كل إطار إلى الأبد؛ الزجاجي يعطّله أصلاً) */
 #cart-total-wrapper { animation: none; }
+
+/* صفوف فاصلة للعرض الافتراضي (virtual scrolling): عنصر إنشائي غير مرئي يعوّض
+   ارتفاع الصفوف غير المرسومة. نُلغي عنه كل تزيين الصفوف (خلفية/ظل/ضبابية/حدود)
+   حتى ما يظهر كبطاقة زجاجية فارغة بطول القائمة، بالثيمين الذهبي والزجاجي. */
+html body .invoices-table tbody tr.vscroll-spacer,
+html body .cart-table tbody tr.vscroll-spacer,
+html body .modal-content .invoices-table tbody tr.vscroll-spacer,
+html body .modal-content .cart-table tbody tr.vscroll-spacer {
+    background: none !important;
+    background-image: none !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    pointer-events: none !important;
+}
+html body .invoices-table tbody tr.vscroll-spacer > td,
+html body .cart-table tbody tr.vscroll-spacer > td,
+html body .modal-content .invoices-table tbody tr.vscroll-spacer > td,
+html body .modal-content .cart-table tbody tr.vscroll-spacer > td {
+    padding: 0 !important;
+    border: 0 !important;
+    background: none !important;
+    box-shadow: none !important;
+}

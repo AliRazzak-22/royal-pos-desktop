@@ -2,6 +2,7 @@
 import { initializeApp } from "./vendor/firebase/firebase-app.js";
 import { getDatabase, ref as fbRef, set as fbSet, get, onValue, update as fbUpdate, remove as fbRemove } from "./vendor/firebase/firebase-database.js";
 import { getAuth, signInAnonymously } from "./vendor/firebase/firebase-auth.js";
+import { initStore, saveCache, loadCache, flushCache, storeMode } from "./royal-store.js";
 
 const firebaseConfig = {
     apiKey: "AIzaSyDtuPp8juKTJFSZv6Cdmtrli2NfFDKUnkw",
@@ -17,6 +18,12 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const database = getDatabase(app);
 const auth = getAuth(app);
+
+/* بداية احتساب محفظة الشركاء: 1 كانون الأول 2026. سجلات الأشهر السابقة تبقى
+   محفوظة بالسحابة مثل ما هي وما تنحذف، بس ما تدخل بالحساب. من هذا التاريخ
+   فصاعداً يتراكم الرصيد طبيعياً شهر فوق شهر بلا أي تغيير آخر. */
+const WALLET_EPOCH = new Date('2026-12-01T00:00:00').getTime();
+const inWalletEra = (ts) => num(ts) >= WALLET_EPOCH;
 
 // =========================================================
 // --- 📴 الصندوق الأسود: محرك الأوفلاين والمزامنة الذكية ---
@@ -66,6 +73,8 @@ window.processBlackBox = () => {
         window.showAlert(`عودة الاتصال! جاري مزامنة ${queue.length} حركات من الصندوق الأسود... ⏳`, 'warning');
 
         for (const task of queue) {
+            const stillQueued = readBlackBox().some(i => i.id === task.id);
+            if (!stillQueued) continue; // نُفِّذت أو أُزيلت أثناء الدوران
             try {
                 const r = fbRef(database, task.pathStr === '/' ? undefined : task.pathStr);
                 if (task.method === 'set') await fbSet(r, task.payload);
@@ -75,6 +84,17 @@ window.processBlackBox = () => {
                 queue = readBlackBox().filter(item => item.id !== task.id);
                 writeBlackBox(queue);
             } catch (err) {
+                const code = (err && (err.code || err.name)) || '';
+                if (code === 'permission-denied') {
+                    // حركة مرفوضة من السيرفر (بيانات تالفة/صلاحيات) لا يجوز أن توقف
+                    // بقية الطابور: نتخطّاها وحدها ونُبقيها للمراجعة، ولا نحذف مالاً.
+                    const flagged = readBlackBox().map(i => i.id === task.id ? Object.assign({}, i, { failCount: (i.failCount || 0) + 1 }) : i);
+                    writeBlackBox(flagged);
+                    console.error('تخطّي حركة مرفوضة من الصندوق الأسود:', task.pathStr, code);
+                    continue;
+                }
+                // خطأ شبكة/انقطاع: نوقف هذه الدورة كاملة كي لا نفقد ترتيب الحركات،
+                // وتُعاد كلها عند أول اتصال قادم.
                 console.error('خطأ مزامنة (سيتم المحاولة لاحقاً):', err);
                 break;
             }
@@ -91,6 +111,7 @@ window.processBlackBox = () => {
 window.addEventListener('online', () => {
     updateSyncStatus();
     window.processBlackBox();
+    flushPendingDeletes();
 });
 
 // 4. الجدار الذكي: تغليف دوال الرفع لتمر عبر الصندوق الأسود أولاً
@@ -130,22 +151,46 @@ const update = (r, data) => {
             return persist();
         });
 };
+// سجل حذف دائم ومؤكّد: fbRemove وحده قد يضيع مع النت المتقطّع (يُحلّ محلياً لكن
+// لا يصل السيرفر)، وصندوق الأوفلاين كان يتوقف عند أول خطأ فلا يُعيد المحاولة.
+// الآن كل حذف يُسجَّل بنيّته ويعاد حتى يؤكد السيرفر زوال المسار فعلاً — فيُشفى
+// الشبح تلقائياً، وهذا يصلح حذف الاشتراكات والفواتير والأصناف والديون معاً.
+const PENDING_DEL_KEY = 'royal_pending_deletes_v1';
+const readPendingDeletes = () => {
+    try { const o = JSON.parse(localStorage.getItem(PENDING_DEL_KEY) || '{}'); return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {}; }
+    catch (_) { return {}; }
+};
+const writePendingDeletes = o => { try { localStorage.setItem(PENDING_DEL_KEY, JSON.stringify(o)); } catch (_) {} };
+
+async function flushDelete(pathStr) {
+    if (!pathStr || pathStr === '/' || !navigator.onLine) return false;
+    try {
+        const r = fbRef(database, pathStr);
+        await fbRemove(r);
+        const snap = await get(r);
+        if (!snap.exists()) { const p = readPendingDeletes(); delete p[pathStr]; writePendingDeletes(p); return true; }
+    } catch (_) { /* أبقِهِ في السجل لإعادة المحاولة لاحقاً */ }
+    return false;
+}
+function flushPendingDeletes() {
+    if (!navigator.onLine) return;
+    const keys = Object.keys(readPendingDeletes());
+    if (keys.length === 0) return;
+    keys.forEach(flushDelete);
+}
+let pendingDelTimer = null;
+function startPendingDeleteLoop() {
+    if (pendingDelTimer) return;
+    pendingDelTimer = window.setInterval(flushPendingDeletes, 15000);
+}
+
 const remove = r => {
     const pathStr = pathMap.get(r) || r.toString();
-    const persist = () => {
-        cacheLocalData();
-    };
-    if (!navigator.onLine) {
-        addToBlackBox('remove', pathStr, null);
-        return Promise.resolve(persist());
+    if (pathStr && pathStr !== '/') {
+        const p = readPendingDeletes(); p[pathStr] = Date.now(); writePendingDeletes(p);
     }
-    return Promise.resolve()
-        .then(() => fbRemove(r))
-        .then(persist)
-        .catch(() => {
-            addToBlackBox('remove', pathStr, null);
-            return persist();
-        });
+    cacheLocalData();
+    return Promise.resolve().then(() => flushDelete(pathStr));
 };
 // =========================================================
 
@@ -292,6 +337,55 @@ const availableIcons = [
     'fa-puzzle-piece', 'fa-umbrella', 'fa-glasses', 'fa-ring', 'fa-vest-patches'
 ];
 
+// أيقونات الخدمات: مكتبة FontAwesome الأصلية هي الأساس (كما كانت تماماً)، ويُضاف إليها
+// لوغوات SVG مصمّمة للقطع النادرة عبر السجل custom-logos.js. اللوغو المخصص يُرسم بنفس
+// حجم وستايل وتأثير أيقونة المكتبة (1em + currentColor) فيبدو كأنه منها.
+const isKnownIconValue = v => {
+    v = String(v == null ? '' : v);
+    return availableIcons.includes(v) || !!(window.royalCustomLogos && window.royalCustomLogos.isValue(v));
+};
+window.itemIconHTML = (item) => {
+    const ic = String((item && item.icon) || '');
+    if (ic.indexOf('svg:') === 0 && window.royalCustomLogos && window.royalCustomLogos.has(ic.slice(4))) {
+        return window.royalCustomLogos.render(ic.slice(4));
+    }
+    return `<i class="fa-solid ${window.escapeHTML(ic || 'fa-shirt')} item-icon"></i>`;
+};
+const selectIconOption = (gridEl, el, hiddenEl, value) => {
+    gridEl.querySelectorAll('.icon-option').forEach(x => x.classList.remove('selected'));
+    el.classList.add('selected');
+    if (hiddenEl) hiddenEl.value = value;
+};
+const buildIconPicker = (gridEl, hiddenEl, currentValue) => {
+    if (!gridEl) return;
+    gridEl.innerHTML = '';
+    const wanted = String(currentValue == null ? '' : currentValue);
+    // 1) أيقونات المكتبة الأصلية (FontAwesome) — كما كانت.
+    availableIcons.forEach(icon => {
+        const d = document.createElement('div');
+        d.className = 'icon-option' + (wanted === icon ? ' selected' : '');
+        d.title = icon;
+        d.innerHTML = `<i class="fa-solid ${icon}"></i>`;
+        d.onclick = function () { selectIconOption(gridEl, this, hiddenEl, icon); };
+        gridEl.appendChild(d);
+    });
+    // 2) اللوغوات المصمّمة المضافة (SVG) — تظهر بعدها بنفس الشكل والحجم.
+    const custom = window.royalCustomLogos ? window.royalCustomLogos.list() : [];
+    custom.forEach(logo => {
+        const d = document.createElement('div');
+        d.className = 'icon-option icon-option-custom' + (wanted === logo.value ? ' selected' : '');
+        d.title = logo.title + ' (لوغو مضاف)';
+        d.innerHTML = window.royalCustomLogos.render(logo.key);
+        d.onclick = function () { selectIconOption(gridEl, this, hiddenEl, logo.value); };
+        gridEl.appendChild(d);
+    });
+    if (hiddenEl) hiddenEl.value = isKnownIconValue(wanted) ? wanted : availableIcons[0];
+    if (!gridEl.querySelector('.icon-option.selected')) {
+        const first = gridEl.querySelector('.icon-option');
+        if (first) first.classList.add('selected');
+    }
+};
+
 // قواعد البيانات القديمة تخزّن القوائم بكائن (أو null إذا كانت فارغة)، وكل القارئات تتوقع مصفوفة.
 const asList = v => Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : []);
 const asRecord = v => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
@@ -360,10 +454,10 @@ const normalizeCatalog = value => asList(value)
 
 const normalizeCollection = (value, normalizer) => asList(value).map(normalizer).filter(Boolean);
 
-const normalizeLocalData = () => {
-    localData.catalog = normalizeCatalog(localData.catalog);
-    localData.invoices = normalizeCollection(localData.invoices, normalizeInvoice);
-    localData.expenses = normalizeCollection(localData.expenses, expense => ({
+const normalizeLocalData = (data = localData) => {
+    data.catalog = normalizeCatalog(data.catalog);
+    data.invoices = normalizeCollection(data.invoices, normalizeInvoice);
+    data.expenses = normalizeCollection(data.expenses, expense => ({
         ...asRecord(expense),
         id: asText(expense?.id),
         date: asText(expense?.date),
@@ -371,7 +465,7 @@ const normalizeLocalData = () => {
         timestamp: num(expense?.timestamp),
         amount: Math.max(0, num(expense?.amount))
     }));
-    localData.debts = normalizeCollection(localData.debts, debt => ({
+    data.debts = normalizeCollection(data.debts, debt => ({
         ...asRecord(debt),
         id: asText(debt?.id),
         timestamp: num(debt?.timestamp),
@@ -384,7 +478,7 @@ const normalizeLocalData = () => {
         paid: Math.max(0, num(debt?.paid)),
         remaining: Math.max(0, num(debt?.remaining))
     }));
-    localData.payments = normalizeCollection(localData.payments, payment => ({
+    data.payments = normalizeCollection(data.payments, payment => ({
         ...asRecord(payment),
         id: asText(payment?.id),
         date: asText(payment?.date),
@@ -402,7 +496,7 @@ const normalizeLocalData = () => {
                 amount: Math.max(0, num(allocation.amount))
             }))
     }));
-    localData.logs = normalizeCollection(localData.logs, log => ({
+    data.logs = normalizeCollection(data.logs, log => ({
         ...asRecord(log),
         id: asText(log?.id),
         date: asText(log?.date),
@@ -413,7 +507,7 @@ const normalizeLocalData = () => {
         amount: num(log?.amount),
         snapshot: log?.snapshot && typeof log.snapshot === 'object' ? log.snapshot : null
     }));
-    localData.subscriptions = normalizeCollection(localData.subscriptions, subscription => ({
+    data.subscriptions = normalizeCollection(data.subscriptions, subscription => ({
         ...asRecord(subscription),
         id: asText(subscription?.id),
         date: asText(subscription?.date),
@@ -436,7 +530,7 @@ const normalizeLocalData = () => {
                 cash: Math.max(0, num(invoice.cash))
             }))
     }));
-    localData.partnerTx = normalizeCollection(localData.partnerTx, tx => ({
+    data.partnerTx = normalizeCollection(data.partnerTx, tx => ({
         ...asRecord(tx),
         id: asText(tx?.id),
         date: asText(tx?.date),
@@ -447,11 +541,11 @@ const normalizeLocalData = () => {
         reason: asText(tx?.reason),
         amount: Math.max(0, num(tx?.amount))
     }));
-    localData.settings = {
-        ...asRecord(localData.settings),
-        name: asText(localData.settings?.name),
-        phone: asText(localData.settings?.phone),
-        address: asText(localData.settings?.address)
+    data.settings = {
+        ...asRecord(data.settings),
+        name: asText(data.settings?.name),
+        phone: asText(data.settings?.phone),
+        address: asText(data.settings?.address)
     };
 };
 
@@ -482,7 +576,6 @@ function linkLegacyPayments() {
     });
 }
 
-const DATA_CACHE_KEY = 'royal_data_cache_v1';
 const ADMIN_PASSWORD_HASH_KEY = 'royal_admin_password_hash_v1';
 const NUMERIC_ADMIN_PASSWORD = '2003';
 const LEGACY_ADMIN_PASSWORD = 'ahmed2003';
@@ -501,17 +594,19 @@ function ensureLocalCatalog() {
     }
 }
 
+// الحفظ صار غير متزامن على IndexedDB ومُجمَّع بوقت الخمول: ما يجمّد الخيط الرئيسي
+// مع كل حركة مالية (كان 23–45ms لجهاز قوي على حمولة 2.85MB، وأكثر على جهاز ضعيف).
 function cacheLocalData() {
-    try {
-        const { password, ...safeSettings } = localData.settings || {};
-        localStorage.setItem(DATA_CACHE_KEY, JSON.stringify({ ...localData, settings: safeSettings }));
-    } catch (_) {}
+    warehouseCache = null;
+    saveCache(localData);
 }
 
-function loadCachedData() {
+let restoredCacheAvailable = false;
+async function loadCachedData() {
     try {
-        const cached = JSON.parse(localStorage.getItem(DATA_CACHE_KEY) || 'null');
+        const cached = await loadCache();
         if (!cached || typeof cached !== 'object') return;
+        restoredCacheAvailable = !!(cached.invoices?.length || cached.catalog?.length);
         localData = { ...localData, ...cached };
         normalizeLocalData();
     } catch (_) {}
@@ -558,8 +653,13 @@ async function verifyCachedAdminPassword(value) {
 
 migrateLegacyAdminPasswordCache();
 
-function restoreLocalSession() {
-    loadCachedData();
+// الكتابة صارت مؤجلة، فلازم نضمن وصول آخر حركة مالية قبل ما تختفي النافذة.
+window.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushCache(); });
+window.addEventListener('pagehide', () => { flushCache(); });
+window.royalStoreMode = storeMode;
+
+async function restoreLocalSession() {
+    await loadCachedData();
     ensureLocalCatalog();
     window.recalculateDailySales();
 
@@ -573,10 +673,8 @@ function restoreLocalSession() {
         currentCart = normalizeCart(draft);
     } catch (_) { currentCart = []; }
 
-    window.renderItems();
-    window.renderPackages();
-    window.renderCart();
-    updateUI();
+    setBootstrapProgress('تجهيز البيانات المحلية', 20);
+    await yieldBootstrap();
 
     const savedScreen = sessionStorage.getItem('active_screen');
     const isMobileDevice = document.documentElement.classList.contains('is-mobile');
@@ -592,7 +690,41 @@ function restoreLocalSession() {
         window.openAdminLogin();
     }
 
-    window.setTimeout(dismissLoadingScreen, 250);
+}
+
+const yieldBootstrap = () => new Promise(resolve => window.setTimeout(resolve, 0));
+let bootstrapFinishing = null;
+function setBootstrapProgress(label, progress) {
+    const state = window.royalBootstrapState;
+    if (state.ready) return;
+    state.progress = progress;
+    const status = document.getElementById('splash-status');
+    if (status) status.textContent = label;
+    const bar = document.querySelector('.splash-progress span');
+    if (bar) bar.style.width = progress + '%';
+}
+async function finishBootstrap(offline = false) {
+    if (bootstrapFinishing) return bootstrapFinishing;
+    bootstrapFinishing = (async () => {
+        window.royalBootstrapState.stage = 'preparing';
+        cacheLocalData();
+        setBootstrapProgress('تكوين مستودع الاستلام والإحصائيات', 75);
+        getWarehouseModel();
+        await yieldBootstrap();
+        setBootstrapProgress('تجهيز الخدمات والباقات', 85);
+        window.renderItems();
+        lastCatalogSig = collectionSig(localData.catalog);
+        window.renderPackages();
+        await yieldBootstrap();
+        window.renderCart();
+        updateUI();
+        setBootstrapProgress('حفظ النسخة المحلية الجاهزة', 95);
+        await flushCache();
+        setBootstrapProgress(offline ? 'جاهز محلياً — المزامنة تستمر بالخلفية' : 'كل شيء جاهز', 100);
+        window.royalBootstrapState = { stage: 'ready', progress: 100, ready: true, offline };
+        dismissLoadingScreen();
+    })();
+    return bootstrapFinishing;
 }
 
 function dismissLoadingScreen() {
@@ -617,6 +749,41 @@ const collectionSig = (list) => {
     for (const item of rows) { const t = num(item && item.timestamp); if (t > max) max = t; }
     return rows.length + ':' + max;
 };
+// بصمة حسّاسة للمحتوى: تلتقط الإضافة والحذف وتغيّر المبلغ ونوع الدفع/التسليم
+// وتغيّر اسم الزبون، بتمريرة O(n) واحدة رخيصة مقارنة بإعادة بناء الـ DOM.
+const invoiceSig = (list) => {
+    const rows = asList(list);
+    let len = 0, max = 0, sum = 0, active = 0, nameHash = 0;
+    for (const it of rows) {
+        if (!it) continue;
+        len++;
+        const t = num(it.timestamp); if (t > max) max = t;
+        sum += Math.round(num(it.total));
+        if (it.type === 'active') active++;
+        const nm = it.customer && it.customer.name ? String(it.customer.name) : '';
+        nameHash = (nameHash + nm.length * 31 + nm.charCodeAt(0) * 7) | 0;
+    }
+    return `${len}|${max}|${sum}|${active}|${nameHash}`;
+};
+const subSig = (list) => {
+    const rows = asList(list);
+    let len = 0, max = 0, sum = 0, nameHash = 0;
+    for (const it of rows) {
+        if (!it) continue;
+        len++;
+        const t = num(it.timestamp); if (t > max) max = t;
+        sum += Math.round(num(it.totalValue)) + Math.round(num(it.consumedAmount));
+        nameHash = (nameHash + String(it.customerName || '').length * 31) | 0;
+    }
+    return `${len}|${max}|${sum}|${nameHash}`;
+};
+let lastInvSig = '';
+let lastSubSig = '';
+let warehouseVersion = 0;
+let lastWarehouseVersion = -1;
+let lastWarehouseDate = '';
+// ذاكرة آخر محتوى اترفع للسحابة، لكل سجل على حدة (مجموعة → معرف → بصمة).
+const uploadedSigs = new Map();
 function scheduleCloudApply() {
     if (cloudApplyTimer) window.clearTimeout(cloudApplyTimer);
     cloudApplyTimer = window.setTimeout(() => {
@@ -629,23 +796,41 @@ function scheduleCloudApply() {
 
         const catalogSig = collectionSig(localData.catalog);
         if (catalogSig !== lastCatalogSig) { lastCatalogSig = catalogSig; renderItems(); }
-        if (window.renderPackages) window.renderPackages();
+
+        // الباقات ثابتة لا تتغيّر بالبيانات السحابية: نرسمها فقط إذا فرغ الحاوي (بعد تبديل شاشة)
+        const pkgs = document.getElementById('packages-container');
+        if (window.renderPackages && (!pkgs || pkgs.children.length === 0)) window.renderPackages();
+
         updateUI();
 
-        // المزامنة الحية للواجهات المفتوحة تلقائياً دون رفرش
-        if (document.getElementById('modal-active-orders') && document.getElementById('modal-active-orders').style.display === 'flex') {
+        // المزامنة الحية للواجهات المفتوحة تلقائياً — فقط عند تغيّر مجموعتها الفعلية
+        const invSig = invoiceSig(localData.invoices);
+        const invChanged = invSig !== lastInvSig;
+        if (invChanged) lastInvSig = invSig;
+
+        const warehouseDate = getRealTime().date;
+        const warehouseChanged = invChanged || warehouseVersion !== lastWarehouseVersion || warehouseDate !== lastWarehouseDate;
+        lastWarehouseVersion = warehouseVersion;
+        lastWarehouseDate = warehouseDate;
+        const mActive = document.getElementById('modal-active-orders');
+        if (mActive && mActive.style.display === 'flex' && warehouseChanged) {
             window.renderActiveOrders();
         }
-        if (document.getElementById('modal-invoices') && document.getElementById('modal-invoices').style.display === 'flex') {
+        const mInv = document.getElementById('modal-invoices');
+        if (mInv && mInv.style.display === 'flex' && invChanged) {
             window.openPreviousInvoices();
         }
-        if (document.getElementById('modal-cashier-subs') && document.getElementById('modal-cashier-subs').style.display === 'flex') {
+        const sSig = subSig(localData.subscriptions);
+        const sChanged = sSig !== lastSubSig;
+        if (sChanged) lastSubSig = sSig;
+        const mSubs = document.getElementById('modal-cashier-subs');
+        if (mSubs && mSubs.style.display === 'flex' && sChanged) {
             window.renderCashierSubs();
         }
         if (document.getElementById('admin-screen') && document.getElementById('admin-screen').classList.contains('active-screen')) {
             window.updateAdminDashboard();
             if (sessionStorage.getItem('admin_tab') === 'logs') window.renderLogs();
-            if (sessionStorage.getItem('admin_tab') === 'subscriptions' && window.renderAdminSubs) window.renderAdminSubs();
+            if (sessionStorage.getItem('admin_tab') === 'subscriptions' && window.renderAdminSubs && sChanged) window.renderAdminSubs();
             if (sessionStorage.getItem('admin_tab') === 'customers' && window.RoyalInsight?.sync) window.RoyalInsight.sync();
         }
     }, 350);
@@ -653,21 +838,32 @@ function scheduleCloudApply() {
 
 // دالة جلب البيانات من السحابة عند تشغيل النظام
 async function initializeDB() {
-    restoreLocalSession();
-    const splashTimer = window.setTimeout(dismissLoadingScreen, 2200);
-    const splashStatus = document.getElementById('splash-status');
-    if (splashStatus) splashStatus.textContent = 'مزامنة البيانات بأمان';
+    await restoreLocalSession();
+    window.royalBootstrapState.stage = 'connecting';
+    const splashTimer = window.setTimeout(() => finishBootstrap(true), restoredCacheAvailable ? 5000 : 30000);
+    setBootstrapProgress('تحميل وتجميع بيانات السحابة', 30);
+    if (!navigator.onLine) await finishBootstrap(true);
     try {
         await signInAnonymously(auth);
         await window.processBlackBox();
+        startPendingDeleteLoop();
+        flushPendingDeletes();
 
        // التدخل الجراحي المطور: تشغيل محرك المزامنة الحية اللحظية (Realtime Engine)
         let isFirstLoad = true;
-        onValue(ref(database, 'royal_data'), (snapshot) => {
-            cloudReady = true;
+        const lastCollHash = new Map();
+        let pendingSnapshot = null;
+        let applyingSnapshot = false;
+        async function applySnapshot(snapshot) {
+            if (isFirstLoad && !window.royalBootstrapState.ready) {
+                window.clearTimeout(splashTimer);
+                window.royalBootstrapState.stage = 'hydrating';
+                setBootstrapProgress('تجميع السجلات وتجهيز النسخة المحلية', 40);
+            }
             if (snapshot.exists()) {
-                let incomingData = asRecord(snapshot.val());
-
+                const nextData = { ...localData };
+                const nextCollHash = new Map(lastCollHash);
+                const preparing = !window.royalBootstrapState.ready && !bootstrapFinishing;
                 // فلتر أمان جراحي: يمسح أي بيانات مكررة أو أشباح قادمة من فايربيس بناءً على الـ ID
                 const cleanData = (data) => {
                     const unique = {};
@@ -677,25 +873,65 @@ async function initializeDB() {
                     return Object.values(unique);
                 };
 
-                // مزامنة فورية ونقية للذاكرة المحلية
-                localData.invoices = normalizeCollection(cleanData(incomingData.invoices), normalizeInvoice);
-                localData.catalog = normalizeCatalog(cleanData(incomingData.catalog));
-                localData.expenses = normalizeCollection(cleanData(incomingData.expenses), item => item);
-                localData.debts = normalizeCollection(cleanData(incomingData.debts), item => item);
-                localData.logs = normalizeCollection(cleanData(incomingData.logs), item => item);
-                localData.partnerTx = normalizeCollection(cleanData(incomingData.partnerTx), item => item);
-                localData.subscriptions = normalizeCollection(cleanData(incomingData.subscriptions), item => item);
-                localData.payments = normalizeCollection(cleanData(incomingData.payments), item => item);
+                // بوابة التغيير لكل مجموعة: فايربيس يحسب بصمة SHA1 لعقدته داخلياً
+                // (lazyHash_ مخبوءة بعد أول حساب)، فنستعملها حتى ما نفكّ ولا نطبّع
+                // مجموعة ما تغيّرت. الواجهة العامة ما تكشف hash()، لذا نمرّ عبر
+                // العقدة الداخلية مع حرس: إذا ما توفرت، نرجع للسلوك القديم الكامل.
+                const childHash = (child) => {
+                    try {
+                        const n = child && child._node;
+                        return (n && typeof n.hash === 'function') ? n.hash() : null;
+                    } catch (_) { return null; }
+                };
+                let anyChanged = false;
+                let warehouseChanged = false;
+                const rebuild = (key) => {
+                    const child = snapshot.child(key);
+                    const h = childHash(child);
+                    if (h !== null) {
+                        if (lastCollHash.get(key) === h) return;
+                        nextCollHash.set(key, h);
+                    }
+                    anyChanged = true;
+                    if (key === 'invoices' || key === 'logs') warehouseChanged = true;
+                    nextData[key] = cleanData(child.val());
+                };
+                rebuild('invoices');
+                if (preparing) await yieldBootstrap();
+                rebuild('catalog');
+                rebuild('expenses');
+                rebuild('debts');
+                if (preparing) await yieldBootstrap();
+                rebuild('logs');
+                if (preparing) await yieldBootstrap();
+                rebuild('partnerTx');
+                rebuild('subscriptions');
+                rebuild('payments');
 
-                let fetchedSettings = { ...asRecord(incomingData.settings) };
-                if (fetchedSettings.password) rememberAdminPassword(fetchedSettings.password);
-                if (fetchedSettings.password) delete fetchedSettings.password;
-                localData.settings = fetchedSettings;
-                localData.lastDate = incomingData.lastDate || new Date().toDateString();
-                normalizeLocalData();
-                linkLegacyPayments();
+                const settingsChild = snapshot.child('settings');
+                const settingsHash = childHash(settingsChild);
+                const settingsChanged = settingsHash === null || lastCollHash.get('settings') !== settingsHash;
+                if (settingsHash !== null) nextCollHash.set('settings', settingsHash);
+                if (settingsChanged) {
+                    let fetchedSettings = { ...asRecord(settingsChild.val()) };
+                    if (fetchedSettings.password) rememberAdminPassword(fetchedSettings.password);
+                    if (fetchedSettings.password) delete fetchedSettings.password;
+                    nextData.settings = fetchedSettings;
+                }
+                nextData.lastDate = snapshot.child('lastDate').val() || new Date().toDateString();
+                const catalogChanged = nextData.catalog !== localData.catalog;
+                if (anyChanged || settingsChanged) normalizeLocalData(nextData);
+                localData = nextData;
+                if (warehouseChanged) warehouseVersion++;
+                for (const [key, hash] of nextCollHash) lastCollHash.set(key, hash);
+                cloudReady = true;
+                if (anyChanged || settingsChanged) {
+                    linkLegacyPayments();
+                    cacheLocalData();
+                }
+                if (isFirstLoad || catalogChanged) lastCatalogSig = '';
 
-                // فحص بداية يوم جديد
+                // فحص بداية يوم جديد (يجب أن يعمل دائماً، مستقلاً عن التغيير)
                 if (localData.lastDate !== new Date().toDateString()) {
                     localData.dailySalesCash = 0;
                     localData.dailySalesElectronic = 0;
@@ -705,6 +941,8 @@ async function initializeDB() {
                     window.recalculateDailySales();
                 }
             } else {
+                lastCollHash.clear();
+                uploadedSigs.clear();
                 ensureLocalCatalog();
                 localData.invoices = []; localData.expenses = []; localData.debts = []; localData.logs = []; localData.payments = [];
                 localData.subscriptions = []; localData.partnerTx = [];
@@ -713,6 +951,8 @@ async function initializeDB() {
                 set(ref(database, 'royal_data/settings'), { ...localData.settings });
                 delete localData.settings.password;
                 normalizeLocalData();
+                cloudReady = true;
+                lastCatalogSig = '';
                 cacheLocalData();
                 saveDataToCloud();
             }
@@ -721,20 +961,43 @@ async function initializeDB() {
             // في أول تشغيل للنظام فقط
             if (isFirstLoad) {
                 window.clearTimeout(splashTimer);
-                dismissLoadingScreen();
+                await finishBootstrap();
+                window.royalBootstrapState.offline = false;
                 isFirstLoad = false;
             }
 
             scheduleCloudApply();
+            flushPendingDeletes();
+        }
+        async function drainSnapshots() {
+            if (applyingSnapshot) return;
+            applyingSnapshot = true;
+            try {
+                while (pendingSnapshot) {
+                    const snapshot = pendingSnapshot;
+                    pendingSnapshot = null;
+                    await applySnapshot(snapshot);
+                }
+            } catch (error) {
+                console.error('فشل تجهيز البيانات:', error);
+                await finishBootstrap(true);
+            } finally {
+                applyingSnapshot = false;
+            }
+        }
+        onValue(ref(database, 'royal_data'), (snapshot) => {
+            pendingSnapshot = snapshot;
+            drainSnapshots();
         }, (error) => {
             console.error("فشل جلب البيانات من السحابة:", error);
-            dismissLoadingScreen();
+            window.clearTimeout(splashTimer);
+            finishBootstrap(true);
             window.showAlert("تنبيه: انقطع الاتصال بقاعدة البيانات السحابية.", "error");
         });
     } catch (error) {
         console.error("Firebase Error:", error);
         window.clearTimeout(splashTimer);
-        dismissLoadingScreen();
+        await finishBootstrap(true);
         window.showAlert('تعذّر الاتصال بالسحابة حالياً. يمكنك متابعة استخدام النظام وستتم المزامنة عند عودة الاتصال.', 'warning');
     }
 }
@@ -808,16 +1071,37 @@ window.recalculateDailySales = () => {
     localData.dailySalesElectronic = realElectronic;
 };
 
-function saveDataToCloud() {
+// الرفع الانتقائي: كل نداء كان يعيد رفع كل سجلات الأصناف والديون والباقات والدفعات
+// (775 سجل بالقياس الحي: 737 دفعة + 32 صنف + 5 باقات + دين) حتى لو ما تغيّر ولا واحد.
+// هسه نرفع المتغيّر فقط. البصمة JSON.stringify مطابقة حرفياً للمحتوى فماكو تصادم
+// يفوّت حركة مالية، وما تُعتمد إلا بعد نجاح الرفع فعلياً حتى ما يضيع سجل إذا فشل.
+// force=true (زر المزامنة الفورية) يمسح الذاكرة ويرفع كلشي مثل السلوك الأصلي.
+function saveDataToCloud(force = false) {
     window.recalculateDailySales();
     cacheLocalData();
     if (!cloudReady) return;
+    if (force) uploadedSigs.clear();
 
     const updates = {};
+    const committed = [];
+    const sigsFor = (key) => {
+        let sigs = uploadedSigs.get(key);
+        if (!sigs) { sigs = new Map(); uploadedSigs.set(key, sigs); }
+        return sigs;
+    };
     const upsertCollection = (key, records) => {
+        const sigs = sigsFor(key);
+        const present = new Set();
         asList(records).forEach(item => {
-            if (item && item.id) updates['royal_data/' + key + '/' + item.id] = item;
+            if (!item || !item.id) return;
+            present.add(item.id);
+            const sig = JSON.stringify(item);
+            if (sigs.get(item.id) === sig) return;
+            updates['royal_data/' + key + '/' + item.id] = item;
+            committed.push([key, item.id, sig]);
         });
+        // اللي انمسح محلياً ننسى بصمته، حتى لو رجع بنفس المعرف ينرفع من جديد
+        for (const id of [...sigs.keys()]) if (!present.has(id)) sigs.delete(id);
     };
 
     upsertCollection('catalog', localData.catalog);
@@ -827,15 +1111,21 @@ function saveDataToCloud() {
     upsertCollection('payments', localData.payments);
 
     if (localData.settings) {
-        updates['royal_data/settings/name'] = localData.settings.name;
-        updates['royal_data/settings/phone'] = localData.settings.phone;
-        updates['royal_data/settings/address'] = localData.settings.address;
-        if (localData.settings.invoiceTemplate) updates['royal_data/settings/invoiceTemplate'] = localData.settings.invoiceTemplate;
-        if (localData.settings.shiftTemplate) updates['royal_data/settings/shiftTemplate'] = localData.settings.shiftTemplate;
+        const s = localData.settings;
+        const payload = { name: s.name, phone: s.phone, address: s.address };
+        if (s.invoiceTemplate) payload.invoiceTemplate = s.invoiceTemplate;
+        if (s.shiftTemplate) payload.shiftTemplate = s.shiftTemplate;
+        const sig = JSON.stringify(payload);
+        const sigs = sigsFor('settings');
+        if (sigs.get('__settings__') !== sig) {
+            for (const k of Object.keys(payload)) updates['royal_data/settings/' + k] = payload[k];
+            committed.push(['settings', '__settings__', sig]);
+        }
     }
 
     if (Object.keys(updates).length === 0) return;
     update(ref(database), updates).then(() => {
+        for (const [key, id, sig] of committed) sigsFor(key).set(id, sig);
         updateUI();
     }).catch((error) => {
         window.showAlert("فشل في حفظ البيانات: " + error.message, 'error');
@@ -845,6 +1135,7 @@ function saveDataToCloud() {
 
 // دالة المراقبة (سجل الحركات) - تسجل كل حركة تلقائياً
 window.logAction = (actionType, details, amount = 0, snapshot = null) => {
+    warehouseCache = null;
     if (!localData.logs) localData.logs = [];
     const realT = getRealTime();
     let safeSnapshot = null;
@@ -1090,6 +1381,7 @@ window.renderItems = () => {
     
     grid.innerHTML = '';
     if(localData.catalog) {
+        const cellsFragment = document.createDocumentFragment();
         localData.catalog.forEach((item, index) => {
             const cell = document.createElement('div');
             cell.className = 'item-cell';
@@ -1103,11 +1395,12 @@ window.renderItems = () => {
             };
             
             cell.innerHTML = `
-                <i class="fa-solid ${window.escapeHTML(item.icon)} item-icon"></i>
+                ${window.itemIconHTML(item)}
                 <div class="item-name">${window.escapeHTML(item.name)}</div>
             `;
-            grid.appendChild(cell);
+            cellsFragment.appendChild(cell);
         });
+        grid.appendChild(cellsFragment);
     }
 
     if (typeof Sortable !== 'undefined') {
@@ -1160,29 +1453,15 @@ window.openAddServiceModal = () => {
     document.getElementById('new-srv-price-iron').value = '';
     document.getElementById('new-srv-price-wash-only').value = '';
 
-    const iconGrid = document.getElementById('icon-picker');
-    iconGrid.innerHTML = '';
-    availableIcons.forEach(icon => {
-        const iDiv = document.createElement('div');
-        iDiv.className = 'icon-option';
-        iDiv.innerHTML = `<i class="fa-solid ${icon}"></i>`;
-        iDiv.onclick = function() {
-            document.querySelectorAll('.icon-option').forEach(el => el.classList.remove('selected'));
-            this.classList.add('selected');
-            document.getElementById('new-srv-icon').value = icon;
-        };
-        iconGrid.appendChild(iDiv);
-    });
-    iconGrid.firstChild.classList.add('selected');
-    document.getElementById('new-srv-icon').value = availableIcons[0];
-    
+    buildIconPicker(document.getElementById('icon-picker'), document.getElementById('new-srv-icon'), availableIcons[0]);
+
     document.getElementById('modal-add-service').style.display = 'flex';
 };
 
 window.saveNewService = () => {
     const name = document.getElementById('new-srv-name').value.trim();
     const selectedIcon = document.getElementById('new-srv-icon').value;
-    const icon = availableIcons.includes(selectedIcon) ? selectedIcon : availableIcons[0];
+    const icon = isKnownIconValue(selectedIcon) ? selectedIcon : availableIcons[0];
 
     // سحب القيم وإعطاء 0 كقيمة افتراضية
     const priceWash = parseFloat(document.getElementById('new-srv-price-wash').value) || 0;
@@ -1212,8 +1491,9 @@ window.saveNewService = () => {
 window.openEditServiceModal = () => {
     if(!localData.catalog || localData.catalog.length === 0) return alert('لا توجد خدمات لتعديلها');
     const select = document.getElementById('edit-srv-select');
-    select.innerHTML = '<option value="" disabled selected>-- اختر الخدمة --</option>';
-    localData.catalog.forEach(item => { select.innerHTML += `<option value="${window.escapeHTML(item.id)}">${window.escapeHTML(item.name)}</option>`; });
+    const editOpts = [];
+    localData.catalog.forEach(item => { editOpts.push(`<option value="${window.escapeHTML(item.id)}">${window.escapeHTML(item.name)}</option>`); });
+    select.innerHTML = '<option value="" disabled selected>-- اختر الخدمة --</option>' + editOpts.join('');
     
     document.getElementById('edit-srv-name').value = '';
     document.getElementById('edit-srv-price-wash').value = '';
@@ -1236,29 +1516,8 @@ window.loadServiceToEdit = () => {
         document.getElementById('edit-srv-price-iron').value = item.prices.iron_only || 0;
         document.getElementById('edit-srv-price-wash-only').value = item.prices.wash_only || 0;
         
-        // جلب الأيقونة الحالية للخدمة (وإذا لم تكن موجودة نعطيها افتراضي)
-        const currentIcon = item.icon || 'fa-shirt';
-        document.getElementById('edit-srv-icon').value = currentIcon;
-        
-        // رسم شبكة الأيقونات وتحديد الأيقونة الحالية
-        const iconGrid = document.getElementById('edit-icon-picker');
-        iconGrid.innerHTML = '';
-        availableIcons.forEach(icon => {
-            const iDiv = document.createElement('div');
-            iDiv.className = 'icon-option';
-            if (icon === currentIcon) iDiv.classList.add('selected'); // تحديد الأيقونة الحالية
-            
-            iDiv.innerHTML = `<i class="fa-solid ${icon}"></i>`;
-            iDiv.onclick = function() {
-                // إزالة التحديد عن الكل
-                document.querySelectorAll('#edit-icon-picker .icon-option').forEach(el => el.classList.remove('selected'));
-                // تحديد العنصر المختار
-                this.classList.add('selected');
-                // حفظ اسم الأيقونة في الحقل المخفي
-                document.getElementById('edit-srv-icon').value = icon;
-            };
-            iconGrid.appendChild(iDiv);
-        });
+        // رسم شبكة الأيقونات المصممة وتحديد الحالية (قيم FontAwesome القديمة تُعامَل كـ"تلقائي").
+        buildIconPicker(document.getElementById('edit-icon-picker'), document.getElementById('edit-srv-icon'), item.icon || '');
     }
 };
 
@@ -1266,7 +1525,7 @@ window.saveEditedService = () => {
     const id = document.getElementById('edit-srv-select').value;
     const name = document.getElementById('edit-srv-name').value.trim();
     const selectedIcon = document.getElementById('edit-srv-icon').value; // جلب الأيقونة المحددة
-    const newIcon = availableIcons.includes(selectedIcon) ? selectedIcon : 'fa-shirt';
+    const newIcon = isKnownIconValue(selectedIcon) ? selectedIcon : 'fa-shirt';
 
     // سحب القيم وإعطاء 0 كقيمة افتراضية إذا كان الحقل فارغاً
     const priceWash = parseFloat(document.getElementById('edit-srv-price-wash').value) || 0;
@@ -1295,8 +1554,9 @@ window.saveEditedService = () => {
 window.openDeleteServiceModal = () => {
     if(!localData.catalog || localData.catalog.length === 0) return alert('لا توجد خدمات لحذفها');
     const select = document.getElementById('delete-srv-select');
-    select.innerHTML = '<option value="" disabled selected>-- اختر الخدمة لحذفها --</option>';
-    localData.catalog.forEach(item => { select.innerHTML += `<option value="${window.escapeHTML(item.id)}">${window.escapeHTML(item.name)}</option>`; });
+    const delOpts = [];
+    localData.catalog.forEach(item => { delOpts.push(`<option value="${window.escapeHTML(item.id)}">${window.escapeHTML(item.name)}</option>`); });
+    select.innerHTML = '<option value="" disabled selected>-- اختر الخدمة لحذفها --</option>' + delOpts.join('');
     document.getElementById('modal-delete-service').style.display = 'flex';
 };
 
@@ -1827,7 +2087,6 @@ document.addEventListener('click', function (e) {
 // ---------------- الفواتير السابقة (عرض، تعديل، حذف) ----------------
 window.openPreviousInvoices = () => {
     const tbody = document.getElementById('invoices-list-body');
-    const rows = [];
 
     let filterText = document.getElementById('inv-search-text')?.value.toLowerCase() || '';
     let dateFilter = document.getElementById('inv-date-filter')?.value;
@@ -1841,24 +2100,29 @@ window.openPreviousInvoices = () => {
     const startTimestamp = new Date(dateFilter + 'T00:00:00').getTime();
     const endTimestamp = new Date(dateFilter + 'T23:59:59').getTime();
 
-    const sorted = (localData.invoices || []).sort((a,b) => (b.timestamp || 0) - (a.timestamp || 0));
-    
-    sorted.forEach(inv => {
-        // حماية الذاكرة: استثناء فواتير الأيام الأخرى
-        if (inv.timestamp < startTimestamp || inv.timestamp > endTimestamp) return;
-        
-        // إخفاء الطلبات قيد الانتظار (Active) من هذه القائمة لتبقى في المستودع فقط
-        if (inv.type === 'active') return;
-        
-        let customerName = inv.customer ? inv.customer.name.toLowerCase() : '';
-        if (filterText && !inv.id.toLowerCase().includes(filterText) && !customerName.includes(filterText)) return;
+    // التصفية قبل الترتيب: نرتّب فواتير اليوم المطابقة فقط بدل تاريخ كامل.
+    // وإخفاء الطلبات قيد الانتظار (Active) لتبقى في المستودع فقط.
+    const matched = (localData.invoices || []).filter(inv => {
+        const ts = num(inv.timestamp);
+        if (ts < startTimestamp || ts > endTimestamp) return false;
+        if (inv.type === 'active') return false;
+        if (!filterText) return true;
+        const customerName = inv.customer ? String(inv.customer.name || '').toLowerCase() : '';
+        return String(inv.id || '').toLowerCase().includes(filterText) || customerName.includes(filterText);
+    }).sort((a, b) => num(b.timestamp) - num(a.timestamp));
 
+    // سقف العرض: 300 فاتورة كافية لليوم الواحد وتحمي الذاكرة والرسم من التاريخ الضخم
+    const INV_CAP = 300;
+    const hidden = Math.max(0, matched.length - INV_CAP);
+    const visible = hidden ? matched.slice(0, INV_CAP) : matched;
+
+    const rowHTML = (inv) => {
         let typeStr = inv.paymentType === 'cash' || inv.type === 'cash'
             ? 'نقدي (كاش)'
             : (inv.paymentType === 'electronic' || inv.type === 'electronic'
                 ? 'إلكتروني'
                 : (inv.paymentType === 'credit' || inv.type === 'credit' ? 'آجل' : 'مستلم'));
-        rows.push(`
+        return `
             <tr>
                 <td>${window.escapeHTML(inv.date || '-')}</td>
                 <td>${window.escapeHTML(inv.customer?.name || 'بدون اسم')}</td>
@@ -1871,15 +2135,16 @@ window.openPreviousInvoices = () => {
                     <i class="fa-solid fa-trash action-icon" style="color: var(--red-danger);" onclick="window.deleteInvoice(${window.escapeJS(inv.id)})" title="حذف"></i>
                 </td>
             </tr>
-        `);
-    });
-    // سقف العرض: 300 فاتورة كافية لليوم الواحد وتحمي الذاكرة والرسم من التاريخ الضخم
-    if (rows.length > 300) {
-        const hidden = rows.length - 300;
-        rows.length = 300;
-        rows.push(`<tr class="empty-row"><td colspan="5">يوجد ${hidden} فاتورة إضافية في هذا اليوم — استخدم البحث أو التاريخ للوصول إليها.</td></tr>`);
+        `;
+    };
+
+    renderVirtualRows(tbody, visible, rowHTML, 5);
+
+    const notice = document.getElementById('inv-cap-notice');
+    if (notice) {
+        notice.style.display = hidden ? 'block' : 'none';
+        if (hidden) notice.textContent = `يوجد ${hidden} فاتورة إضافية في هذا اليوم — استخدم البحث أو التاريخ للوصول إليها.`;
     }
-    renderRows(tbody, rows);
     document.getElementById('modal-invoices').style.display = 'flex';
 };
 
@@ -2180,9 +2445,139 @@ window.viewInvoice = (id) => {
 // ==========================================
 
 window.openActiveOrders = () => {
-    window.renderActiveOrders();
+    // الإظهار قبل الرسم بنفس المهمة: العرض الافتراضي يحتاج قياس حاوي التمرير
+    // وارتفاع الصف، والقياس مستحيل والنافذة مخفية. ماكو وميض لأن المتصفح
+    // يرسم بعد انتهاء المهمة الواحدة.
     document.getElementById('modal-active-orders').style.display = 'flex';
+    window.renderActiveOrders();
 };
+
+// === العرض الافتراضي (virtual scrolling) للقوائم الطويلة ===
+// القياس الحي: 83 صف بارتفاع موحّد 52.8px، والظاهر منها 13 صف فقط. رسم الكل
+// يكلّف DOM + أنماط + تخطيط + ظل/ضبابية لكل صف بالثيم الزجاجي. هنا نرسم النافذة
+// الظاهرة + هامش، ونعوّض الباقي بصفّين فاصلين بارتفاع محسوب، فيبقى شكل الصف
+// ومقاسه وسلوك نقره حرفياً كما هو. النقر أصلاً مفوَّض على tbody فلا يتأثر.
+const vlists = new Map();
+const VLIST_OVERSCAN = 6;
+const VLIST_MIN = 40;
+let warehouseCache = null;
+function getWarehouseModel() {
+    const invoices = localData.invoices || [];
+    const logs = localData.logs || [];
+    const today = getRealTime().date;
+    if (warehouseCache && warehouseCache.invoices === invoices
+        && warehouseCache.logs === logs && warehouseCache.logCount === logs.length
+        && warehouseCache.today === today) return warehouseCache;
+    // تاريخ الفاتورة هو الاستلام؛ أحدث حركة تحدد يوم التسليم الفعلي.
+    const deliveries = new Map();
+    for (const log of logs) {
+        if (log.type !== 'تسليم جزئي' && log.type !== 'استرجاع تسليم'
+            && !String(log.type || '').startsWith('تسليم طلب')) continue;
+        const id = log.snapshot?.id;
+        if (!id) continue;
+        const previous = deliveries.get(id);
+        if (!previous || num(log.timestamp) >= num(previous.timestamp)) deliveries.set(id, log);
+    }
+    const active = [];
+    let received = 0, current = 0, delivered = 0;
+    for (const inv of invoices) {
+        if (inv.type !== 'active' && inv.type !== 'archived') continue;
+        const pieces = (inv.items || []).reduce((sum, item) => sum + Math.max(0, num(item.qty)), 0);
+        if (inv.date === today) received += pieces;
+        if (inv.type === 'active') {
+            current += pieces;
+            active.push(inv);
+        } else {
+            const event = deliveries.get(inv.id);
+            if (event && event.date === today && event.type !== 'استرجاع تسليم') delivered += pieces;
+        }
+    }
+    active.sort((a, b) => num(a.timestamp) - num(b.timestamp) || String(a.id).localeCompare(String(b.id)));
+    const serials = new Map(active.map((inv, index) => [inv.id, index + 1]));
+    warehouseCache = { invoices, logs, logCount: logs.length, today, active, serials, received, current, delivered };
+    return warehouseCache;
+}
+
+function findScrollParent(tbody) {
+    const candidates = [];
+    let el = tbody.parentElement;
+    while (el && el !== document.body) {
+        const oy = getComputedStyle(el).overflowY;
+        // display:contents (الموبايل) يعطي clientHeight = 0 فنتجاوزه بأمان.
+        if ((oy === 'auto' || oy === 'scroll') && el.clientHeight > 0) candidates.push(el);
+        el = el.parentElement;
+    }
+    if (candidates.length === 0) return null;
+    // الحاوي الذي يمرّر فعلاً هو الأدق (الأقرب للجدول).
+    const scrolling = candidates.filter(c => c.scrollHeight > c.clientHeight + 2);
+    if (scrolling.length > 0) return scrolling[0];
+    // أول فتح (الجدول فارغ) أو بعد بحث قصير: ماكو حاوي يمرّر بعد. نأخذ الأبعد
+    // لأن الحاويات الداخلية ذات الارتفاع التلقائي تكبر مع المحتوى وما تمرّر أبداً،
+    // بينما جسم النافذة هو المقيّد الارتفاع فعلاً.
+    return candidates[candidates.length - 1];
+}
+
+const vspacer = (h, cols) => `<tr class="vscroll-spacer" aria-hidden="true"><td colspan="${cols}" style="height:${h}px;"></td></tr>`;
+
+function paintVirtual(st) {
+    const { tbody, list, rowHTML, colCount, scroller } = st;
+    const rowH = st.rowH;
+    if (!(rowH > 0)) return;
+    const windowSize = Math.ceil(scroller.clientHeight / rowH) + VLIST_OVERSCAN * 2;
+    const first = Math.max(0, Math.min(list.length - windowSize,
+        Math.floor((scroller.scrollTop - st.tableTop) / rowH) - VLIST_OVERSCAN));
+    const last = Math.min(list.length, first + windowSize);
+    if (first === st.start && last === st.end) return;
+    st.start = first; st.end = last;
+    const parts = [];
+    if (first > 0) parts.push(vspacer(first * rowH, colCount));
+    for (let i = first; i < last; i++) parts.push(rowHTML(list[i]));
+    if (last < list.length) parts.push(vspacer((list.length - last) * rowH, colCount));
+    tbody.innerHTML = parts.join('');
+}
+
+// رجوع آمن للرسم الكامل: يُستخدم إذا القائمة قصيرة، أو الحاوي ما تمرّر،
+// أو ارتفاع الصفوف غير موحّد (لفّ اسم طويل) — فالافتراضية ما تنطبق بأمان.
+function renderAllRows(st) {
+    const { tbody, list, rowHTML } = st;
+    if (st.onScroll && st.scroller) st.scroller.removeEventListener('scroll', st.onScroll);
+    vlists.delete(tbody);
+    tbody.innerHTML = list.map(rowHTML).join('');
+}
+
+function renderVirtualRows(tbody, list, rowHTML, colCount) {
+    const prev = vlists.get(tbody);
+    if (prev?.raf) cancelAnimationFrame(prev.raf);
+    if (prev && prev.onScroll && prev.scroller) prev.scroller.removeEventListener('scroll', prev.onScroll);
+    vlists.delete(tbody);
+
+    if (list.length < VLIST_MIN) { tbody.innerHTML = list.map(rowHTML).join(''); return; }
+    const scroller = findScrollParent(tbody);
+    if (!scroller) { tbody.innerHTML = list.map(rowHTML).join(''); return; }
+
+    const st = { tbody, list, rowHTML, colCount, scroller, rowH: 53, tableTop: 0, start: -1, end: -1, onScroll: null, raf: 0 };
+    vlists.set(tbody, st);
+    st.tableTop = tbody.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    paintVirtual(st);
+
+    // نقيس الارتفاع الحقيقي من الصفوف المرسومة، ونتحقق أنها موحّدة.
+    const real = Array.from(tbody.querySelectorAll('tr:not(.vscroll-spacer)'));
+    if (real.length === 0) { renderAllRows(st); return; }
+    const hs = real.map(r => r.getBoundingClientRect().height);
+    const hMin = Math.min(...hs), hMax = Math.max(...hs);
+    if (hMax - hMin > 1 || !(hMin > 0)) { renderAllRows(st); return; }
+    if (Math.abs(hMin - st.rowH) > 0.5) {
+        st.rowH = hMin; st.start = -1; st.end = -1;
+        st.tableTop = tbody.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+        paintVirtual(st);
+    }
+
+    st.onScroll = () => {
+        if (st.raf) return;
+        st.raf = requestAnimationFrame(() => { st.raf = 0; paintVirtual(st); });
+    };
+    scroller.addEventListener('scroll', st.onScroll, { passive: true });
+}
 
 window.renderActiveOrders = () => {
     const tbody = document.getElementById('active-orders-body');
@@ -2190,24 +2585,16 @@ window.renderActiveOrders = () => {
     const modal = document.getElementById('modal-active-orders');
     const scroller = modal?.querySelector('.noir-modal-body') || modal?.querySelector('.modal-content');
     const previousScrollTop = modal?.style.display === 'flex' && scroller ? scroller.scrollTop : 0;
-    const rows = [];
 
     let filterText = document.getElementById('active-search-text')?.value.toLowerCase().trim() || '';
 
-    let activeOrders = (localData.invoices || []).filter(inv => inv.type === 'active');
-    
-    // الترتيب الذكي: إذا كان هناك بحث، نرفع التطابق الدقيق للأعلى
-    activeOrders.sort((a,b) => {
-        if(filterText) {
-            let aName = (a.customer && a.customer.name) ? a.customer.name.toLowerCase() : '';
-            let bName = (b.customer && b.customer.name) ? b.customer.name.toLowerCase() : '';
-            // إذا كان الاسم يبدأ بنص البحث نمنحه أولوية عالية جداً
-            let aScore = aName.startsWith(filterText) ? 2 : (aName.includes(filterText) ? 1 : 0);
-            let bScore = bName.startsWith(filterText) ? 2 : (bName.includes(filterText) ? 1 : 0);
-            if(aScore !== bScore) return bScore - aScore; // الأكبر فوق
-        }
-        return b.timestamp - a.timestamp; // الافتراضي: الأحدث فوق
-    });
+    const model = getWarehouseModel();
+    const activeOrders = model.active;
+    for (const [id, value] of [['warehouse-received-today', model.received],
+        ['warehouse-current-pieces', model.current], ['warehouse-delivered-today', model.delivered]]) {
+        const cell = document.getElementById(id);
+        if (cell) cell.textContent = value.toLocaleString();
+    }
 
     // دالة مساعدة لتمييز النص باللون الذهبي
     const highlight = (text) => {
@@ -2218,6 +2605,7 @@ window.renderActiveOrders = () => {
         return value.replace(regex, '<span style="background-color: rgba(212, 175, 55, 0.4); color: var(--gold); border-radius: 3px; padding: 0 2px;">$1</span>');
     };
 
+    const visible = [];
     activeOrders.forEach(inv => {
         let custName = asText(inv.customer ? inv.customer.name : 'بدون اسم');
         let custPhone = asText(inv.customer ? (inv.customer.phone || '-') : '-');
@@ -2225,14 +2613,21 @@ window.renderActiveOrders = () => {
 
         // إذا كان هناك فلتر ولم يطابق أي حقل، نتجاوزه
         if (filterText && !custName.toLowerCase().includes(filterText) && !custPhone.includes(filterText) && !dailyStr.includes(filterText)) return;
+        visible.push(inv);
+    });
 
+    const rowHTML = (inv) => {
+        let custName = asText(inv.customer ? inv.customer.name : 'بدون اسم');
+        let custPhone = asText(inv.customer ? (inv.customer.phone || '-') : '-');
+        let dailyStr = asText(inv.dailyNumber);
         let pickupInfo = (inv.customer && inv.customer.pickupDate) ? `${inv.customer.pickupDate} ${inv.customer.pickupTime || ''}` : 'غير محدد';
         let remaining = (inv.customer) ? inv.customer.remaining : inv.total;
         let deposit = (inv.customer) ? inv.customer.paid : 0;
         const safeInvoiceId = window.escapeHTML(inv.id);
 
-        rows.push(`
+        return `
             <tr data-order-id="${safeInvoiceId}" title="اضغط لفتح التسليم واختيار الدفع">
+                <td class="warehouse-serial">${model.serials.get(inv.id)}</td>
                 <td style="font-weight: 900; font-size: 18px; color: var(--gold);">${highlight(dailyStr) || '-'}</td>
                 <td style="font-weight: bold;">${highlight(custName)}</td>
                 <td>${highlight(custPhone)}</td>
@@ -2246,14 +2641,258 @@ window.renderActiveOrders = () => {
                     <i class="fa-solid fa-trash action-icon" style="color: var(--red-danger); font-size: 16px; margin: 0 5px;" onclick="window.deleteInvoice(${window.escapeJS(inv.id)})" title="حذف وإلغاء الطلب"></i>
                 </td>
             </tr>
-        `);
-    });
-    renderRows(tbody, rows);
+        `;
+    };
+
+    renderVirtualRows(tbody, visible, rowHTML, 9);
     if (previousScrollTop > 0 && scroller) scroller.scrollTop = previousScrollTop;
 };
 
 // متغير عالمي لحفظ ID الطلب قيد الاستلام
 let pendingPickupId = null;
+
+// يجد اشتراكاً نشطاً (رصيد > 0) مطابقاً لزبون الطلب — بالهاتف أولاً ثم الاسم
+window.findActiveSubForInvoice = (inv) => {
+    const cust = (inv && inv.customer) ? inv.customer : {};
+    const name = String(cust.name || '').trim();
+    const phone = String(cust.phone || '').trim();
+    let best = null;
+    (localData.subscriptions || []).forEach(sub => {
+        const remaining = Math.max(0, num(sub.totalValue) - num(sub.consumedAmount));
+        if (remaining <= 0) return;
+        const sPhone = String(sub.customerPhone || '').trim();
+        const sName = String(sub.customerName || '').trim();
+        const matched = (phone && sPhone && phone === sPhone) || (name && sName && name === sName);
+        if (matched && (!best || remaining > best.remaining)) best = { sub, remaining };
+    });
+    return best;
+};
+
+// يرتّب طرق الدفع في نافذة التسليم: للزبون المشترك تجعل خيار الباقة أولاً ومميزاً مع رسالة تعريفية
+window.applyPickupVIPLayout = (inv) => {
+    const vip = window.findActiveSubForInvoice(inv);
+    const banner = document.getElementById('pickup-vip-info');
+    const subBtn = document.getElementById('pickup-btn-sub');
+    const ids = ['pickup-btn-sub', 'pickup-btn-cash', 'pickup-btn-electronic', 'pickup-btn-credit', 'pickup-btn-partial', 'pickup-btn-cancel'];
+    if (vip) {
+        if (banner) {
+            const nm = window.escapeHTML(vip.sub.customerName || (inv.customer && inv.customer.name) || 'الزبون');
+            const pk = window.escapeHTML(vip.sub.packageName || 'VIP');
+            banner.innerHTML = `<i class="fa-solid fa-gem" style="color:var(--gold);"></i> ${nm} مشترك في باقة <b style="color:var(--gold);">${pk}</b> — تبقى له <b style="color:var(--gold);">${vip.remaining.toLocaleString()}</b> د.ع.<br>الخيار الأول الموصى به: الدفع عبر الباقة.`;
+            banner.style.display = 'block';
+        }
+        if (subBtn) subBtn.classList.add('pickup-vip-highlight');
+        const order = { 'pickup-btn-sub': 0, 'pickup-btn-cash': 1, 'pickup-btn-electronic': 2, 'pickup-btn-credit': 3, 'pickup-btn-partial': 4, 'pickup-btn-cancel': 9 };
+        ids.forEach(id => { const el = document.getElementById(id); if (el) el.style.order = String(order[id]); });
+    } else {
+        if (banner) banner.style.display = 'none';
+        if (subBtn) subBtn.classList.remove('pickup-vip-highlight');
+        ids.forEach(id => { const el = document.getElementById(id); if (el) el.style.order = ''; });
+    }
+    return vip;
+};
+
+// ---------------- التسليم الجزئي: تقسيم الطلب إلى دفعة أولى (تُسلَّم) ودفعة ثانية (تبقى) ----------------
+let partialState = { invoiceId: null, depositChoice: 'first', subId: null };
+
+window.openPartialDelivery = () => {
+    const inv = localData.invoices.find(i => i.id === pendingPickupId);
+    if (!inv || inv.type !== 'active') return window.showAlert('لم أعد العثور على طلب نشط لتقسيمه.', 'error');
+    const items = inv.items || [];
+    if (!items.length) return window.showAlert('لا توجد قطع في هذا الطلب.', 'warning');
+
+    partialState.invoiceId = inv.id;
+    const vip = window.findActiveSubForInvoice(inv);
+    partialState.subId = vip ? vip.sub.id : null;
+
+    const tbody = document.getElementById('partial-items-body');
+    tbody.innerHTML = items.map((it, idx) => {
+        const qty = num(it.qty);
+        const nm = window.escapeHTML(it.name || '-');
+        const svc = window.escapeHTML(it.serviceName || it.service || '');
+        return `<tr data-idx="${idx}">
+            <td style="text-align:right;"><b>${nm}</b>${svc ? `<div style="font-size:12px;color:var(--text-gray);">${svc}</div>` : ''}</td>
+            <td>${money(it.price)}</td>
+            <td style="font-weight:bold;">${qty}</td>
+            <td><input type="number" class="partial-qty" data-idx="${idx}" min="0" max="${qty}" value="0" step="1" inputmode="numeric" style="width:74px; text-align:center; padding:6px; font-weight:bold;" oninput="window.recalcPartial()"></td>
+        </tr>`;
+    }).join('');
+
+    const origPaid = Math.max(0, num(inv.customer ? inv.customer.paid : 0));
+    const depBox = document.getElementById('partial-deposit-box');
+    if (origPaid > 0) { document.getElementById('partial-deposit-amount').innerText = origPaid.toLocaleString(); depBox.style.display = 'block'; }
+    else { depBox.style.display = 'none'; }
+    window.setPartialDeposit('first', true);
+
+    const subBtn = document.getElementById('partial-pay-sub');
+    if (subBtn) subBtn.style.display = vip ? 'block' : 'none';
+
+    window.recalcPartial();
+    document.getElementById('modal-pickup-payment').style.display = 'none';
+    document.getElementById('modal-partial-delivery').style.display = 'flex';
+};
+
+window.setPartialDeposit = (choice, silent) => {
+    partialState.depositChoice = (choice === 'second') ? 'second' : 'first';
+    const f = document.getElementById('partial-dep-first');
+    const s = document.getElementById('partial-dep-second');
+    if (f) { const on = partialState.depositChoice === 'first'; f.style.background = on ? 'var(--gold)' : 'rgba(255,255,255,.1)'; f.style.color = on ? '#000' : 'var(--text-white)'; }
+    if (s) { const on = partialState.depositChoice === 'second'; s.style.background = on ? 'var(--gold)' : 'rgba(255,255,255,.1)'; s.style.color = on ? '#000' : 'var(--text-white)'; }
+    if (!silent) window.recalcPartial();
+};
+
+window.recalcPartial = () => {
+    const inv = localData.invoices.find(i => i.id === partialState.invoiceId);
+    if (!inv) return;
+    const items = inv.items || [];
+    const total = Math.max(0, num(inv.total));
+    let grossAll = 0, grossDelivered = 0, totalQty = 0, deliveredQty = 0;
+    items.forEach((it, idx) => {
+        const q = num(it.qty), p = num(it.price);
+        const inp = document.querySelector(`.partial-qty[data-idx="${idx}"]`);
+        let dq = inp ? Math.min(Math.max(0, num(inp.value)), q) : 0;
+        if (inp && String(dq) !== String(num(inp.value))) inp.value = String(dq);
+        grossAll += p * q; grossDelivered += p * dq; totalQty += q; deliveredQty += dq;
+    });
+    const partTotal = grossAll > 0 ? Math.round(grossDelivered * (total / grossAll)) : 0;
+    const remTotal = Math.max(0, total - partTotal);
+    const origPaid = Math.max(0, num(inv.customer ? inv.customer.paid : 0));
+    const depToFirst = partialState.depositChoice === 'first' ? Math.min(origPaid, partTotal) : 0;
+    const firstDueNow = Math.max(0, partTotal - depToFirst);
+
+    document.getElementById('partial-first-total').innerText = partTotal.toLocaleString();
+    document.getElementById('partial-second-total').innerText = remTotal.toLocaleString();
+    const due = document.getElementById('partial-due-now');
+    if (due) due.innerText = depToFirst > 0
+        ? `يُستوفى الآن للدفعة الأولى: ${firstDueNow.toLocaleString()} د.ع (بعد احتساب العربون ${depToFirst.toLocaleString()})`
+        : `يُستوفى الآن للدفعة الأولى: ${firstDueNow.toLocaleString()} د.ع`;
+
+    const invalid = deliveredQty <= 0 || deliveredQty >= totalQty;
+    document.querySelectorAll('#modal-partial-delivery .modal-actions .btn').forEach(b => {
+        if (b.classList.contains('btn-cancel')) return;
+        b.disabled = invalid; b.style.opacity = invalid ? '.45' : '1';
+    });
+};
+
+window.closePartialDelivery = () => {
+    document.getElementById('modal-partial-delivery').style.display = 'none';
+    partialState.invoiceId = null;
+    window.openActiveOrders();
+};
+
+window.confirmPartialDelivery = (paymentType) => {
+    const inv = localData.invoices.find(i => i.id === partialState.invoiceId);
+    if (!inv || inv.type !== 'active') return window.showAlert('لم أعد العثور على طلب نشط لتقسيمه.', 'error');
+    const items = inv.items || [];
+
+    const delivered = [], remaining = [];
+    let totalQty = 0, deliveredQty = 0, grossAll = 0, grossDelivered = 0;
+    items.forEach((it, idx) => {
+        const q = num(it.qty), p = num(it.price);
+        const inp = document.querySelector(`.partial-qty[data-idx="${idx}"]`);
+        const dq = inp ? Math.min(Math.max(0, num(inp.value)), q) : 0;
+        totalQty += q; deliveredQty += dq; grossAll += p * q; grossDelivered += p * dq;
+        if (dq > 0) delivered.push(Object.assign({}, it, { qty: dq }));
+        if (q - dq > 0) remaining.push(Object.assign({}, it, { qty: q - dq }));
+    });
+    if (deliveredQty <= 0) return window.showAlert('اختر قطعة واحدة على الأقل للتسليم الآن.', 'warning');
+    if (deliveredQty >= totalQty) return window.showAlert('اخترت كل القطع — استخدم التسليم الكامل بدلاً من الجزئي.', 'warning');
+
+    const total = Math.max(0, num(inv.total));
+    const partTotal = grossAll > 0 ? Math.round(grossDelivered * (total / grossAll)) : 0;
+    const remTotal = Math.max(0, total - partTotal);
+    const origPaid = Math.max(0, num(inv.customer ? inv.customer.paid : 0));
+    const depToFirst = partialState.depositChoice === 'first' ? Math.min(origPaid, partTotal) : 0;
+    const depToSecond = Math.max(0, origPaid - depToFirst);
+    const firstDueNow = Math.max(0, partTotal - depToFirst);
+    const secondRemaining = Math.max(0, remTotal - depToSecond);
+
+    const cust = inv.customer || {};
+    const realT = getRealTime();
+    const firstId = generateInvoiceID();
+    const first = {
+        id: firstId, dailyNumber: inv.dailyNumber,
+        date: inv.date, time: inv.time, timestamp: inv.timestamp,
+        type: 'active', items: delivered,
+        total: partTotal, subTotal: Math.max(0, grossDelivered), discount: Math.max(0, grossDelivered - partTotal),
+        notes: (inv.notes ? inv.notes + ' | ' : '') + 'دفعة أولى (تسليم جزئي)',
+        customer: {
+            name: cust.name || '', phone: cust.phone || '',
+            pickupDate: cust.pickupDate || '', pickupTime: cust.pickupTime || '',
+            paid: depToFirst, remaining: firstDueNow, remainingPaid: 0, subDeducted: 0
+        }
+    };
+
+    let newPayment = null, newDebt = null, subUpdate = null;
+    if (paymentType === 'cash' || paymentType === 'electronic') {
+        first.type = 'archived'; first.paymentType = paymentType;
+        first.customer.remainingPaid = firstDueNow; first.customer.remaining = 0;
+        if (firstDueNow > 0) {
+            const paymentId = 'PAY-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7);
+            const typeStr = paymentType === 'cash' ? 'دفع كاش (متبقي طلب)' : 'دفع إلكتروني (متبقي طلب)';
+            newPayment = { id: paymentId, timestamp: realT.timestamp, date: realT.date, time: realT.time, invoiceId: firstId, type: typeStr, amount: firstDueNow, details: `دفعة أولى (تسليم جزئي) للطلب ${inv.dailyNumber || inv.id}` };
+        }
+    } else if (paymentType === 'credit') {
+        first.type = 'archived'; first.paymentType = 'credit';
+        first.customer.remainingPaid = 0; first.customer.remaining = firstDueNow;
+        const debtId = 'DEBT-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7);
+        newDebt = { id: debtId, timestamp: realT.timestamp, time: realT.time, date: realT.date, name: cust.name || '', phone: cust.phone || '', invoiceId: firstId, total: partTotal, paid: depToFirst, remaining: firstDueNow };
+    } else if (paymentType === 'subscription') {
+        const sub = (localData.subscriptions || []).find(s => s.id === partialState.subId);
+        if (!sub) return window.showAlert('لم أعد العثور على الباقة، أعد فتح نافذة التسليم الجزئي.', 'error');
+        const subBalance = Math.max(0, num(sub.totalValue) - num(sub.consumedAmount));
+        const deduct = Math.min(firstDueNow, subBalance);
+        const cashPart = Math.max(0, firstDueNow - deduct);
+        sub.consumedAmount = num(sub.consumedAmount) + deduct;
+        if (!Array.isArray(sub.invoices)) sub.invoices = [];
+        sub.invoices.push({ id: firstId, date: first.date, deducted: deduct, cash: cashPart });
+        subUpdate = sub;
+        first.type = 'archived'; first.subscriptionId = sub.id;
+        first.paymentType = cashPart > 0 ? 'mixed' : 'subscription';
+        first.customer.subDeducted = deduct; first.customer.remainingPaid = cashPart; first.customer.remaining = 0;
+        first.notes += ` | 💳 خُصم ${deduct.toLocaleString()} د.ع من الباقة` + (cashPart > 0 ? ` ودُفع ${cashPart.toLocaleString()} د.ع كاش` : '');
+        if (cashPart > 0) {
+            const paymentId = 'PAY-' + realT.timestamp + '-' + Math.random().toString(36).slice(2, 7);
+            newPayment = { id: paymentId, timestamp: realT.timestamp, date: realT.date, time: realT.time, invoiceId: firstId, type: 'دفع مختلط (VIP + كاش)', amount: cashPart, details: `دفعة أولى (تسليم جزئي) للطلب ${inv.dailyNumber || inv.id} — فرق كاش` };
+        }
+    } else {
+        return window.showAlert('طريقة دفع غير معروفة للتسليم الجزئي.', 'error');
+    }
+
+    // الطلب الأصلي يصبح الدفعة الثانية (القطع المتبقية) — يبقى نشطاً في المستودع بنفس الاسم ورقم الطلب
+    inv.items = remaining;
+    inv.total = remTotal;
+    inv.subTotal = Math.max(0, grossAll - grossDelivered);
+    inv.discount = Math.max(0, (grossAll - grossDelivered) - remTotal);
+    inv.type = 'active';
+    inv.customer = inv.customer || {};
+    inv.customer.paid = depToSecond;
+    inv.customer.remaining = secondRemaining;
+    inv.customer.remainingPaid = 0;
+    inv.notes = (inv.notes ? inv.notes + ' | ' : '') + 'دفعة ثانية (القطع المتبقية — تسليم جزئي)';
+
+    if (!localData.invoices) localData.invoices = [];
+    localData.invoices.push(first);
+    set(ref(database, 'royal_data/invoices/' + firstId), first);
+    update(ref(database, 'royal_data/invoices/' + inv.id), { items: inv.items, total: inv.total, subTotal: inv.subTotal, discount: inv.discount, type: inv.type, customer: inv.customer, notes: inv.notes });
+    if (newPayment) { if (!localData.payments) localData.payments = []; localData.payments.push(newPayment); set(ref(database, 'royal_data/payments/' + newPayment.id), newPayment); }
+    if (newDebt) { if (!localData.debts) localData.debts = []; localData.debts.push(newDebt); set(ref(database, 'royal_data/debts/' + newDebt.id), newDebt); }
+    if (subUpdate) update(ref(database, 'royal_data/subscriptions/' + subUpdate.id), { consumedAmount: subUpdate.consumedAmount, invoices: subUpdate.invoices });
+
+    window.logAction('تسليم جزئي', `طلب ${inv.dailyNumber || inv.id}: دفعة أولى ${partTotal.toLocaleString()} د.ع (${deliveredQty} قطعة) ودفعة ثانية ${remTotal.toLocaleString()} د.ع (${totalQty - deliveredQty} قطعة) — دفع: ${paymentType}`, paymentType === 'credit' ? 0 : firstDueNow, first);
+
+    window.recalculateDailySales(); updateUI();
+    if (window.renderCashierSubs) window.renderCashierSubs();
+    if (window.renderAdminSubs) window.renderAdminSubs();
+
+    partialState.invoiceId = null;
+    pendingPickupId = null;
+    document.getElementById('modal-partial-delivery').style.display = 'none';
+    document.getElementById('modal-pickup-payment').style.display = 'none';
+    window.openActiveOrders();
+    window.showAlert('تم التسليم الجزئي: الدفعة الأولى إلى الفواتير السابقة، والدفعة الثانية بقيت في مستودع الاستلام.', 'success');
+    if (autoPrintEnabled()) window.printInvoice(first).catch(e => console.error('تعذّر طباعة الدفعة الأولى:', e));
+};
 
 window.confirmPickup = (id) => {
     const paymentModal = document.getElementById('modal-pickup-payment');
@@ -2265,6 +2904,7 @@ window.confirmPickup = (id) => {
     const remaining = inv.customer ? inv.customer.remaining : inv.total;
     
     document.getElementById('pickup-amount-display').innerText = money(remaining);
+    window.applyPickupVIPLayout(inv);
     window.closeModals(); // نغلق المستودع مؤقتاً
     document.getElementById('modal-pickup-payment').style.display = 'flex';
 };
@@ -2296,9 +2936,11 @@ window.openPickupCreditModal = () => {
         if(!uniqueCustomers.find(c => c.name === d.name)) uniqueCustomers.push({name: d.name, phone: d.phone});
     });
     
+    const custOpts = [];
     uniqueCustomers.forEach(c => {
-        select.innerHTML += `<option value="${window.escapeHTML(c.name)}" data-phone="${window.escapeHTML(c.phone || '')}">${window.escapeHTML(c.name)}</option>`;
+        custOpts.push(`<option value="${window.escapeHTML(c.name)}" data-phone="${window.escapeHTML(c.phone || '')}">${window.escapeHTML(c.name)}</option>`);
     });
+    select.innerHTML += custOpts.join('');
 
     // جلب بيانات الطلب الحالي لملء الحقول تلقائياً
     const inv = localData.invoices.find(i => i.id === pendingPickupId);
@@ -2884,17 +3526,19 @@ window.updateAdminDashboard = () => {
         }
     });
 
+    const debtRows = [];
     for (let customerName in groupedDebts) {
         let data = groupedDebts[customerName];
         let invList = data.invoices.join(' ، '); 
-        debtsTbody.innerHTML += `<tr>
+        debtRows.push(`<tr>
             <td style="font-weight:bold; font-size:16px;">${window.escapeHTML(customerName)}</td>
             <td>${window.escapeHTML(data.phone || '-')}</td>
             <td style="font-size:12px; color:var(--text-gray);">${window.escapeHTML(invList)}</td>
             <td style="color:var(--red-danger); font-weight:bold; font-size:18px;">${data.totalRemaining.toLocaleString()}</td>
             <td><button class="top-bar-btn" style="background:#4a90e2; color:white; border-color:#4a90e2;" data-debt-name="${window.escapeHTML(customerName)}">تسديد دفعة</button></td>
-        </tr>`;
+        </tr>`);
     }
+    renderRows(debtsTbody, debtRows);
 
     // ==========================================
     // --- محرك الذكاء المالي: إحصائيات الزبائن ---
@@ -2965,29 +3609,33 @@ window.updateAdminDashboard = () => {
 
     // ==========================================
     // --- الحسابات التراكمية للمحفظة (الشركاء) ---
+    // تحتسب من WALLET_EPOCH (1 كانون الأول 2026) فما فوق فقط
     // ==========================================
     let lifetimeSales = 0, lifetimeExpenses = 0;
 
     // 1. حساب المبيعات من الفواتير
     (localData.invoices || []).forEach(inv => {
+        if (!inWalletEra(inv.timestamp)) return;
         if (inv.type === 'active' || inv.type === 'archived') lifetimeSales += num(inv.customer?.paid);
         else if (inv.type === 'cash' || inv.type === 'electronic') lifetimeSales += num(inv.total);
     });
 
     // 2. حساب المبيعات من مسار الدفعات المستقلة (هذا كان الثقب الأسود)
     (localData.payments || []).forEach(pay => {
+        if (!inWalletEra(pay.timestamp)) return;
         if (pay.type === 'إلغاء اشتراك VIP') lifetimeSales -= num(pay.amount);
         else lifetimeSales += num(pay.amount);
     });
-    
+
     // 3. المصروفات
-    (localData.expenses || []).forEach(e => lifetimeExpenses += num(e.amount));
+    (localData.expenses || []).forEach(e => { if (inWalletEra(e.timestamp)) lifetimeExpenses += num(e.amount); });
 
     let lifetimeNetProfit = lifetimeSales - lifetimeExpenses;
     let baseShare = lifetimeNetProfit / 2;
     let razaqBal = baseShare, shabaBal = baseShare;
 
     (localData.partnerTx || []).forEach(tx => {
+        if (!inWalletEra(tx.timestamp)) return;
         const amount = num(tx.amount);
         if(tx.account === 'أحمد رزاق العامري') {
             if(tx.type === 'إيداع') razaqBal += amount; else razaqBal -= amount;
@@ -3005,29 +3653,29 @@ window.updateAdminDashboard = () => {
 
     const walletTbody = document.getElementById('wallet-transactions-body');
     if (walletTbody) {
-        const sortedTx = [...(localData.partnerTx || [])].sort((a, b) => num(b.timestamp) - num(a.timestamp));
+        const sortedTx = (localData.partnerTx || []).filter(tx => inWalletEra(tx.timestamp)).sort((a, b) => num(b.timestamp) - num(a.timestamp));
 
         const getHistoricalBal = (acc, ts) => {
             let totalSales = 0, totalExpenses = 0;
             (localData.invoices || []).forEach(invoice => {
-                if (num(invoice.timestamp) <= ts) {
+                if (inWalletEra(invoice.timestamp) && num(invoice.timestamp) <= ts) {
                     if (invoice.type === 'active' || invoice.type === 'archived') totalSales += num(invoice.customer?.paid);
                     else if (invoice.type === 'cash' || invoice.type === 'electronic') totalSales += num(invoice.total);
                 }
             });
             (localData.payments || []).forEach(payment => {
-                if (num(payment.timestamp) <= ts) {
+                if (inWalletEra(payment.timestamp) && num(payment.timestamp) <= ts) {
                     if (payment.type === 'إلغاء اشتراك VIP') totalSales -= num(payment.amount);
                     else totalSales += num(payment.amount);
                 }
             });
             (localData.expenses || []).forEach(expense => {
-                if (num(expense.timestamp) <= ts) totalExpenses += num(expense.amount);
+                if (inWalletEra(expense.timestamp) && num(expense.timestamp) <= ts) totalExpenses += num(expense.amount);
             });
 
             let historicalBalance = (totalSales - totalExpenses) / 2;
             (localData.partnerTx || []).forEach(transaction => {
-                if (transaction.account === acc && num(transaction.timestamp) <= ts) {
+                if (transaction.account === acc && inWalletEra(transaction.timestamp) && num(transaction.timestamp) <= ts) {
                     if (transaction.type === 'إيداع') historicalBalance += num(transaction.amount);
                     else historicalBalance -= num(transaction.amount);
                 }
@@ -3647,7 +4295,7 @@ window.forceSyncCloud = () => {
     if (!navigator.onLine) return window.showAlert('أنت حالياً أوفلاين. لا يمكن مزامنة البيانات السحابية.', 'error');
     
     window.showAlert('جاري رفع ومزامنة البيانات في السحابة... ⏳', 'warning');
-    saveDataToCloud(); // يجبر الصندوق على رفع المتغيرات
+    saveDataToCloud(true); // يجبر الصندوق على رفع المتغيرات
     if(window.processBlackBox) window.processBlackBox(); // يفرغ الصندوق الأسود
     setTimeout(() => { window.showAlert('تمت المزامنة بنجاح وحفظ عملك.', 'success'); }, 1500);
 };
@@ -4334,16 +4982,14 @@ const VIP_PACKAGES = [
 window.renderPackages = () => {
     const container = document.getElementById('packages-container');
     if(!container) return;
-    container.innerHTML = '';
-    VIP_PACKAGES.forEach(pkg => {
-        container.innerHTML += `
-            <div class="package-card ${pkg.css}" onclick="window.openBuySubModal('${pkg.id}')">
-                <i class="fa-solid ${pkg.icon}"></i>
-                <div class="package-title">الفئة ${pkg.name}</div>
-                <div class="package-details">ادفع ${pkg.pay.toLocaleString()} د.ع<br>واحصل على رصيد ${pkg.value.toLocaleString()} د.ع</div>
-            </div>
-        `;
-    });
+    // البنية ثابتة (VIP_PACKAGES) — نبني النص مرة واحدة ثم نلصقه مرة واحدة بدل
+    // += داخل الحلقة التي تعيد تحليل المحتوى مع كل فئة.
+    container.innerHTML = VIP_PACKAGES.map(pkg => `
+        <div class="package-card ${pkg.css}" onclick="window.openBuySubModal('${pkg.id}')">
+            <i class="fa-solid ${pkg.icon}"></i>
+            <div class="package-title">الفئة ${pkg.name}</div>
+            <div class="package-details">ادفع ${pkg.pay.toLocaleString()} د.ع<br>واحصل على رصيد ${pkg.value.toLocaleString()} د.ع</div>
+        </div>`).join('');
 };
 
 window.openBuySubModal = (pkgId) => {
@@ -4488,14 +5134,15 @@ window.openEditSubModal = (subId) => {
     document.getElementById('edit-sub-phone').value = sub.customerPhone || '';
 
     const select = document.getElementById('edit-sub-package');
-    select.innerHTML = '';
     // إضافة الفئات المتاحة (يسمح بالبقاء على نفس الفئة أو الترقية لفئة أعلى)
+    const pkgOpts = [];
     VIP_PACKAGES.forEach(pkg => {
         if (pkg.id === sub.packageId || pkg.pay > sub.paidAmount) {
             let isSelected = pkg.id === sub.packageId ? 'selected' : '';
-            select.innerHTML += `<option value="${pkg.id}" data-pay="${pkg.pay}" ${isSelected}>${pkg.name} (${pkg.pay.toLocaleString()} د.ع)</option>`;
+            pkgOpts.push(`<option value="${pkg.id}" data-pay="${pkg.pay}" ${isSelected}>${pkg.name} (${pkg.pay.toLocaleString()} د.ع)</option>`);
         }
     });
+    select.innerHTML = pkgOpts.join('');
 
     // نظام الكشف المحاسبي الحي أثناء تغيير الفئة (يظهر الفرق المالي)
     select.onchange = () => {
@@ -4511,6 +5158,15 @@ window.openEditSubModal = (subId) => {
         }
     };
     select.onchange(); 
+
+    // تعبئة قسم الرصيد المتبقي (تعديل يدوي بالرفع/الخفض)
+    const curRemaining = Math.max(0, num(sub.totalValue) - num(sub.consumedAmount));
+    const balNow = document.getElementById('edit-sub-balance-now');
+    const balMax = document.getElementById('edit-sub-balance-max');
+    const balInput = document.getElementById('edit-sub-balance-input');
+    if (balNow) balNow.innerText = curRemaining.toLocaleString();
+    if (balMax) balMax.innerText = Math.max(0, num(sub.totalValue)).toLocaleString();
+    if (balInput) { balInput.max = String(Math.max(0, num(sub.totalValue))); balInput.value = String(curRemaining); }
 
     window.closeModals();
     document.getElementById('modal-edit-sub').style.display = 'flex';
@@ -4535,6 +5191,7 @@ window.saveEditedSub = () => {
     let actionType = 'تعديل VIP';
     let paymentId = null;
     let newPayment = null;
+    let balanceChanged = false, balanceDelta = 0;
 
     if (diff > 0) {
         actionType = 'ترقية VIP';
@@ -4557,6 +5214,21 @@ window.saveEditedSub = () => {
 
     sub.customerName = newName;
     sub.customerPhone = newPhone;
+
+    // تعديل الرصيد المتبقي يدوياً (رفع/خفض). المصدر الحقيقي للرصيد هو consumedAmount:
+    // الرصيد = قيمة الباقة - المستهلك. نثبّت القيمة ضمن [0, قيمة الباقة] حتى لا ينشأ رصيد سالب أو يتجاوز السقف.
+    const balInputEl = document.getElementById('edit-sub-balance-input');
+    const totalVal = Math.max(0, num(sub.totalValue));
+    const oldRemaining = Math.max(0, totalVal - num(sub.consumedAmount));
+    if (balInputEl && String(balInputEl.value).trim() !== '') {
+        const wanted = Math.min(Math.max(0, num(balInputEl.value)), totalVal);
+        if (wanted !== oldRemaining) {
+            sub.consumedAmount = Math.max(0, totalVal - wanted);
+            balanceChanged = true;
+            balanceDelta = wanted - oldRemaining;
+            logMsg += ` | تعديل الرصيد المتبقي: ${oldRemaining.toLocaleString()} ← ${wanted.toLocaleString()} د.ع`;
+        }
+    }
 
     // تحديث وتعديل مباشر في السحابة
     update(ref(database, 'royal_data/subscriptions/' + subId), sub);
@@ -4673,13 +5345,15 @@ window.openPickupSubscription = () => {
     select.innerHTML = '<option value="" disabled selected>-- اختر المشترك لسحب الرصيد --</option>';
     
     let hasActive = false;
+    const subOpts = [];
     (localData.subscriptions || []).forEach(sub => {
         const remaining = Math.max(0, num(sub.totalValue) - num(sub.consumedAmount));
         if(remaining > 0) {
-            select.innerHTML += `<option value="${window.escapeHTML(sub.id)}">${window.escapeHTML(sub.customerName || '-')} - المتبقي: ${remaining.toLocaleString()} د.ع</option>`;
+            subOpts.push(`<option value="${window.escapeHTML(sub.id)}">${window.escapeHTML(sub.customerName || '-')} - المتبقي: ${remaining.toLocaleString()} د.ع</option>`);
             hasActive = true;
         }
     });
+    select.innerHTML += subOpts.join('');
     
     if(!hasActive) return window.showAlert('لا يوجد مشتركون لديهم رصيد متاح حالياً.', 'warning');
     
@@ -4912,7 +5586,6 @@ window.openAdminExpensesModal = () => {
 window.renderLogs = () => {
     const tbody = document.getElementById('logs-table-body');
     if (!tbody) return;
-    const rows = [];
 
     const filterText = String(document.getElementById('log-search-text')?.value || '').toLowerCase();
     let dateFrom = document.getElementById('log-date-from')?.value;
@@ -4929,13 +5602,21 @@ window.renderLogs = () => {
 
     const startTimestamp = dateFrom ? new Date(dateFrom + 'T00:00:00').getTime() : 0;
     const endTimestamp = dateTo ? new Date(dateTo + 'T23:59:59').getTime() : Infinity;
-    const sorted = [...(localData.logs || [])].sort((a, b) => num(b.timestamp) - num(a.timestamp));
+    // نفلتر بالتاريخ والنص أولاً وبعدين نرتّب الناجي وحده: كان يرتّب كل السجلات
+    // (3105 بالقياس) حتى لو المعروض اليوم فقط. نفس النتيجة والترتيب تماماً.
+    const visible = (localData.logs || [])
+        .filter(log => {
+            const ts = num(log.timestamp);
+            if (ts < startTimestamp || ts > endTimestamp) return false;
+            if (!filterText) return true;
+            return String(log.details || '').toLowerCase().includes(filterText)
+                || String(log.type || '').toLowerCase().includes(filterText);
+        })
+        .sort((a, b) => num(b.timestamp) - num(a.timestamp));
 
-    sorted.forEach(log => {
-        if (num(log.timestamp) < startTimestamp || num(log.timestamp) > endTimestamp) return;
+    const rowHTML = (log) => {
         const type = String(log.type || '');
         const logDetails = String(log.details || '');
-        if (filterText && !logDetails.toLowerCase().includes(filterText) && !type.toLowerCase().includes(filterText)) return;
 
         let typeClass = 'log-type ';
         if (type.includes('حذف')) typeClass += 'log-delete';
@@ -4946,15 +5627,16 @@ window.renderLogs = () => {
             ? `<button class="top-bar-btn" style="padding: 4px 10px; font-size:12px; border-color:#4a90e2; color:#4a90e2;" onclick="window.viewLogDetails(${window.escapeJS(log.id)})" title="عرض التفاصيل"><i class="fa-solid fa-eye"></i></button>`
             : '-';
 
-        rows.push(`<tr>
+        return `<tr>
             <td style="font-size:13px; color:var(--text-gray);">${window.escapeHTML(log.date || '-')} <br> ${window.escapeHTML(log.time || '-')}</td>
             <td><span class="${typeClass}">${window.escapeHTML(type)}</span></td>
             <td>${window.escapeHTML(logDetails)}</td>
             <td style="font-weight:bold;">${num(log.amount).toLocaleString()} د.ع</td>
             <td>${actionBtn}</td>
-        </tr>`);
-    });
-    renderRows(tbody, rows);
+        </tr>`;
+    };
+
+    renderVirtualRows(tbody, visible, rowHTML, 5);
 };
 
 // ==========================================
